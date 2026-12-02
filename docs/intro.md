@@ -69,12 +69,14 @@ Ojak is young, and its APIs may still change.  Applications built on it are
 in the [showcase](./showcase.md), and what it does not do yet is listed in the
 [guide](./guide/#not-yet-supported).
 
-It is not on crates.io yet.  Depend on it through Git:
+It is on [crates.io]:
 
 ~~~~ toml
 [dependencies]
-ojak = { git = "https://github.com/eunha-space/ojak.git" }
+ojak = "0.1"
 ~~~~
+
+[crates.io]: https://crates.io/crates/ojak
 
 
 License

@@ -22,12 +22,12 @@ Documentation, including a [getting started] guide, is at
 Using it
 --------
 
-Ojak is young, and its APIs may still change.  It is not on crates.io yet, so
-depend on it through Git:
+Ojak is young, and its APIs may still change; while it is 0.x, a breaking
+change takes a new minor version.  It is on [crates.io]:
 
 ~~~~ toml
 [dependencies]
-ojak = { git = "https://github.com/eunha-space/ojak.git" }
+ojak = "0.1"
 ~~~~
 
 What does no I/O is kept apart from what does.  The vocabulary and JSON-LD
@@ -35,6 +35,7 @@ crates are `no_std`, and signatures and proofs are a crate of their own that
 takes bytes, keys and the time rather than fetching or reading them.  The
 [crate list] says what is where.
 
+[crates.io]: https://crates.io/crates/ojak
 [crate list]: https://ojak.dev/crates
 
 

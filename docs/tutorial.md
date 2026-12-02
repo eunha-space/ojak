@@ -334,7 +334,7 @@ its `testing` feature:
 
 ~~~~ toml
 [dev-dependencies]
-ojak = { git = "https://github.com/eunha-space/ojak.git", features = ["testing"] }
+ojak = { version = "0.1", features = ["testing"] }
 ~~~~
 
 `ojak::testing::Remote` runs on the loopback interface.  Any name is one of

@@ -6,7 +6,14 @@ inbox POST. Use it to check what an application delivers and whether Ojak
 accepts the delivery. It uses the same authentication and dispatch path as
 [an application inbox](./inbox.md).
 
-From an Ojak checkout with mise installed, build the CLI and run it:
+Install the CLI from crates.io and run it:
+
+~~~~ sh
+cargo install ojak-cli
+ojak inbox
+~~~~
+
+Or, from an Ojak checkout with mise installed, build it there:
 
 ~~~~ sh
 mise exec -- cargo build --locked -p ojak-cli
@@ -22,7 +29,7 @@ port.
 To bring your own tunnel or reverse proxy, pass its public HTTPS origin:
 
 ~~~~ sh
-./target/debug/ojak inbox --url https://inbox.example.net --port 3000
+ojak inbox --url https://inbox.example.net --port 3000
 ~~~~
 
 Forward that origin to `http://127.0.0.1:3000` and preserve the public `Host`

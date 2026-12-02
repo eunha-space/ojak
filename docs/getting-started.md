@@ -12,13 +12,11 @@ covered in more depth in the [guide](./guide/).
 Add the dependencies
 --------------------
 
-Ojak is not on crates.io yet, so depend on it through Git:
-
 ~~~~ toml
 [dependencies]
-ojak = { git = "https://github.com/eunha-space/ojak.git" }
-ojak-axum = { git = "https://github.com/eunha-space/ojak.git" }
-ojak-vocab = { git = "https://github.com/eunha-space/ojak.git" }
+ojak = "0.1"
+ojak-axum = "0.1"
+ojak-vocab = "0.1"
 axum = "0.8"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 rand_core = "0.10"
