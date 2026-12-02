@@ -36,7 +36,6 @@ pub const QUEUE: &str = "inbox";
 
 /// An activity, as a listener receives it.
 #[derive(Clone, Debug)]
-#[non_exhaustive]
 pub struct Received<T> {
     /// The activity, read into the listener's type.
     pub activity: T,
@@ -518,7 +517,6 @@ fn accepted() -> http::Response<Vec<u8>> {
 
 /// The result of an inbox POST, before any queued listener runs.
 #[derive(Clone, Debug)]
-#[non_exhaustive]
 pub struct InboxReport {
     /// The local actor whose inbox it was, or `None` for the shared inbox.
     pub recipient: Option<ActorRef>,

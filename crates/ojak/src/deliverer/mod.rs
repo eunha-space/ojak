@@ -180,7 +180,6 @@ impl SenderKeys for std::collections::BTreeMap<String, SenderKey> {
 
 /// A delivery that will not be tried again.
 #[derive(Clone, Debug)]
-#[non_exhaustive]
 pub struct DeliveryFailure {
     /// The inbox; a portable one's `ap` URI, percent-encoded.
     pub inbox: Url,
@@ -481,7 +480,6 @@ impl BreakerStore for MemoryBreakers {
 /// A delivery that is done with, other than by running out of retries or
 /// its batch's deadline: what [`Deliverer::on_settled`] is told.
 #[derive(Clone, Debug)]
-#[non_exhaustive]
 pub struct Settled {
     /// The inbox; a portable one's `ap` URI, percent-encoded.
     pub inbox: Url,
