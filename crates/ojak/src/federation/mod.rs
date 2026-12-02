@@ -70,6 +70,7 @@ pub fn default_context() -> Value {
 
 /// What a guard ([`Builder::guard`]) makes of a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Access {
     /// Serve it.
     Allow,
@@ -84,11 +85,14 @@ pub enum Access {
 
 /// What a dispatcher found.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Found<T> {
+    /// It is here: served as it is.
     Found(T),
     /// It existed and was deleted: served as a Tombstone with 410, with when
     /// it was deleted if that is known.
     Gone(Option<DateTime<Utc>>),
+    /// Nothing is here: answered with 404.
     NotFound,
     /// It is served elsewhere: answered with a `302 Found` to this URL, as
     /// Mastodon sends whoever asks for a boost to the post it boosted.
@@ -98,11 +102,14 @@ pub enum Found<T> {
 /// An actor, as the application names it: its kind and its identifier.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ActorRef {
+    /// The kind of actor it is.
     pub kind: ActorKind,
+    /// Its identifier, as the actor dispatcher is given it.
     pub identifier: String,
 }
 
 impl ActorRef {
+    /// The actor of `kind` identified by `identifier`.
     #[must_use]
     pub fn new(kind: ActorKind, identifier: impl Into<String>) -> Self {
         Self {
@@ -114,27 +121,47 @@ impl ActorRef {
 
 /// What an IRI of ours is, from [`Context::parse_uri`].
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Route {
+    /// An actor's IRI.
     Actor(ActorRef),
+    /// An object's IRI.
     Object {
+        /// The kind of object.
         kind: ObjectKind,
+        /// The values of its URI template's expressions.
         values: Values,
     },
+    /// A collection's IRI.
     Collection {
+        /// The kind of collection.
         kind: CollectionKind,
+        /// The identifier of what it belongs to, empty for a collection that
+        /// belongs to nothing.
         identifier: String,
     },
 }
 
 /// A public key an actor publishes.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum PublicKey {
     /// An RSA key, published as `publicKey`, which HTTP signatures verify
     /// with. The first one an actor has is the one published.
-    Rsa { id: String, pem: String },
+    Rsa {
+        /// The key's IRI.
+        id: String,
+        /// The public key, PEM-encoded.
+        pem: String,
+    },
     /// A key published in `assertionMethod` as a Multikey (FEP-521a), which
     /// integrity proofs verify with.
-    Multikey { id: String, multibase: String },
+    Multikey {
+        /// The key's IRI.
+        id: String,
+        /// The key, Multikey-encoded (`publicKeyMultibase`).
+        multibase: String,
+    },
 }
 
 /// Put `keys` into `actor`, a document whose `id` is set: the first RSA key
@@ -175,6 +202,7 @@ pub fn with_keys(actor: &mut Value, keys: &[PublicKey]) {
 
 /// What [`Federation::handle`] made of a request.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Handled {
     /// Ojak's answer.
     Response(http::Response<Vec<u8>>),
@@ -187,7 +215,15 @@ pub enum Handled {
 
 /// Why a federation could not be built.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BuildError(pub Vec<String>);
+pub struct BuildError(pub(crate) Vec<String>);
+
+impl BuildError {
+    /// Each thing wrong with the builder, one sentence apiece.
+    #[must_use]
+    pub fn problems(&self) -> &[String] {
+        &self.0
+    }
+}
 
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

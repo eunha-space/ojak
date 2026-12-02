@@ -1,5 +1,6 @@
 //! JSON-LD term expansion for ActivityPub documents, over bundled contexts.
 #![no_std]
+#![warn(missing_docs)]
 //!
 //! ActivityPub is JSON-LD, which means a key is not a name but an abbreviation
 //! for an IRI, and the `@context` says which. Two servers can describe the same
@@ -114,6 +115,7 @@ impl Default for Limits {
 
 /// Why a document could not be processed.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Error {
     /// Nesting past [`Limits::max_depth`].
     DepthExceeded,

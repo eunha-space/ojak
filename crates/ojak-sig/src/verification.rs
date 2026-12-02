@@ -23,7 +23,7 @@
 
 use crate::digest::{content_digest_matches, digest_matches};
 use crate::integrity::{self, PublicKey};
-use crate::{rfc9421, signature};
+use crate::{Scheme, rfc9421, signature};
 use core::fmt;
 use serde_json::Value;
 
@@ -36,6 +36,7 @@ pub struct Request<'a> {
     pub path_and_query: &'a str,
     /// Every header, with lower-case names.
     pub headers: &'a [(&'a str, &'a str)],
+    /// The body, as received, which a digest header is checked against.
     pub body: &'a [u8],
 }
 
@@ -75,16 +76,10 @@ impl<'a> Policy<'a> {
     }
 }
 
-/// Which signature scheme a request is signed with.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Scheme {
-    DraftCavage,
-    Rfc9421,
-}
-
 /// A signature, read but not yet checked.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Signature {
+    /// The scheme it is made in.
     pub scheme: Scheme,
     /// The IRI of the key that made it.
     pub key_id: String,
@@ -103,6 +98,7 @@ pub struct Signature {
 
 /// Why a request is refused.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Rejection {
     /// No `Signature` header.
     Unsigned,
@@ -115,9 +111,16 @@ pub enum Rejection {
     /// The body is not the one the digest describes.
     DigestMismatch,
     /// The signature was made too far from now.
-    Stale { seconds: i64 },
-    /// The signature expired, `seconds` ago.
-    Expired { seconds: i64 },
+    Stale {
+        /// When it was made, in seconds after now: negative in the past,
+        /// positive in the future.
+        seconds: i64,
+    },
+    /// The signature expired.
+    Expired {
+        /// How long ago, in seconds.
+        seconds: i64,
+    },
     /// The request was signed for another host.
     WrongHost(String),
     /// The signature does not verify against the key.
@@ -144,6 +147,7 @@ impl core::error::Error for Rejection {}
 
 /// The key a signature is checked against.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum Key<'a> {
     /// A PEM-encoded RSA public key.
     RsaPem(&'a str),
@@ -469,6 +473,7 @@ pub fn published_key_pem(actor: &Value, key_id: &str) -> Option<String> {
 
 /// A key an actor publishes, as a signature is checked against it.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum PublishedKey {
     /// A PEM-encoded RSA public key, from `publicKey`.
     RsaPem(String),

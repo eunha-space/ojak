@@ -8,6 +8,8 @@
 //! and, to make a key, randomness. Ojak fetches keys and sends requests with
 //! them, and re-exports this crate as `ojak::sig`.
 
+#![warn(missing_docs)]
+
 extern crate alloc;
 
 use alloc::string::String;
@@ -55,6 +57,7 @@ impl Scheme {
 pub struct SenderKey {
     /// The key's IRI, as its actor document publishes it.
     pub key_id: String,
+    /// The private half of the key `key_id` names.
     pub private_key: Arc<PrivateKey>,
 }
 

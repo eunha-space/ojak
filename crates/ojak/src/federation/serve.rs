@@ -4,6 +4,7 @@
 use super::*;
 
 impl<D: Clone + Send + Sync + 'static> Federation<D> {
+    /// A [`Builder`] to register the application's dispatchers on.
     #[must_use]
     pub fn builder() -> Builder<D> {
         Builder {

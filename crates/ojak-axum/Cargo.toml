@@ -4,10 +4,16 @@ description = "Serving an Ojak federation from an axum application"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["activitypub", "fediverse", "federation", "axum"]
+categories = ["network-programming", "web-programming::http-server"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false }
-ojak = { path = "../ojak" }
+ojak.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

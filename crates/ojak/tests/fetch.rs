@@ -18,8 +18,8 @@ use serde_json::json;
 use std::sync::{Arc, Mutex};
 use url::Url;
 
-const PRIVATE_KEY: &str = include_str!("fixtures/rfc9421_test_key_rsa.pem");
-const PUBLIC_KEY: &str = include_str!("fixtures/rfc9421_test_key_rsa_public.pem");
+const PRIVATE_KEY: &str = include_str!("../src/testing/rfc9421_test_key_rsa.pem");
+const PUBLIC_KEY: &str = include_str!("../src/testing/rfc9421_test_key_rsa_public.pem");
 const KEY_ID: &str = "https://ojak.example/actor#main-key";
 
 /// A request the server saw.
@@ -70,11 +70,11 @@ fn check(uri: &Uri, headers: &HeaderMap) -> Seen {
     };
     let (scheme, verified) = match verification::parse(&request) {
         Ok(parsed) => match parsed.scheme {
-            verification::Scheme::DraftCavage => (
+            Scheme::DraftCavage => (
                 Some(Scheme::DraftCavage),
                 verification::verify(&parsed, &request, Key::RsaPem(PUBLIC_KEY)).is_ok(),
             ),
-            verification::Scheme::Rfc9421 => (Some(Scheme::Rfc9421), parsed.key_id == KEY_ID),
+            Scheme::Rfc9421 => (Some(Scheme::Rfc9421), parsed.key_id == KEY_ID),
         },
         Err(_) => (None, false),
     };
@@ -522,29 +522,30 @@ async fn a_request_read_by_the_application_is_guarded() {
     let client = fetcher().client().clone();
 
     let response = client
-        .request(reqwest::Method::GET, &base.join("@bob").unwrap())
+        .request(http::Method::GET, &base.join("@bob").unwrap())
         .unwrap()
         .send()
         .await
         .unwrap();
     assert_eq!(response.url().path(), "/users/bob");
-    let body: serde_json::Value = response.json().await.unwrap();
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.bytes(1 << 20).await.unwrap()).unwrap();
     assert_eq!(body["type"], "Person");
 
     let error = client
-        .request(reqwest::Method::GET, &base.join("private").unwrap())
+        .request(http::Method::GET, &base.join("private").unwrap())
         .unwrap()
         .send()
         .await
         .unwrap_err();
     assert!(
-        matches!(RequestError::from(error), RequestError::Refused(_)),
+        matches!(error, RequestError::Refused(_)),
         "a redirect to a network not allowed is refused"
     );
 
     let refused = Client::new(ClientConfig::default())
         .unwrap()
-        .request(reqwest::Method::GET, &base.join("users/bob").unwrap());
+        .request(http::Method::GET, &base.join("users/bob").unwrap());
     assert!(
         matches!(refused, Err(RequestError::Refused(_))),
         "a literal private address is refused before anything is sent"

@@ -473,6 +473,37 @@ fn literal_name(literal: Literal) -> &'static str {
     }
 }
 
+/// The documentation of an enum variant holding `literal`.
+fn literal_doc(literal: Literal) -> &'static str {
+    match literal {
+        Literal::String => "A string.",
+        Literal::LangString => "Text, untagged or per language.",
+        Literal::Boolean => "A boolean.",
+        Literal::NonNegativeInteger => "A non-negative integer.",
+        Literal::Float => "A number.",
+        Literal::Decimal => "A decimal number, as written.",
+        Literal::DateTime => "A date and time, as written.",
+        Literal::Duration => "A duration, as written.",
+        Literal::Iri | Literal::TypeIri => "An IRI.",
+        Literal::LanguageTag => "A BCP 47 language tag.",
+        Literal::PublicKeyPem => "An SPKI public key in PEM.",
+        Literal::MultibaseKey => "A Multikey public key, multibase-encoded.",
+        Literal::Multibase => "Bytes, multibase-encoded.",
+        Literal::Cryptosuite => "The name of a Data Integrity cryptosuite.",
+        Literal::ProofPurpose => "A Data Integrity proof's purpose.",
+        Literal::Units => "A unit of length.",
+    }
+}
+
+/// The indefinite article for `name`, by its first letter.
+fn article(name: &str) -> &'static str {
+    if name.starts_with(['A', 'E', 'I', 'O', 'U']) {
+        "An"
+    } else {
+        "A"
+    }
+}
+
 fn enum_name(vocabulary: &Vocabulary, ranges: &[Range]) -> String {
     let types: Vec<&str> = ranges
         .iter()
@@ -517,13 +548,16 @@ fn emit_enum(out: &mut String, vocabulary: &Vocabulary, name: &str, def: &EnumDe
         "/// A value of {}, or of a type extending one of them.",
         declared.join(", ")
     );
+    // The vocabulary grows, and a type it gains is a new variant here.
     let _ = writeln!(out, "#[derive(Clone, Debug, PartialEq)]");
+    let _ = writeln!(out, "#[non_exhaustive]");
     let _ = writeln!(out, "pub enum {name} {{");
     if def.iri {
         let _ = writeln!(out, "    /// A reference, by IRI.");
         let _ = writeln!(out, "    Iri(Iri),");
     }
     for literal in &def.literals {
+        let _ = writeln!(out, "    /// {}", literal_doc(*literal));
         let _ = writeln!(
             out,
             "    {}({}),",
@@ -532,6 +566,7 @@ fn emit_enum(out: &mut String, vocabulary: &Vocabulary, name: &str, def: &EnumDe
         );
     }
     for variant in def.types.keys() {
+        let _ = writeln!(out, "    /// {} [`{variant}`].", article(variant));
         let _ = writeln!(out, "    {variant}(Box<{variant}>),");
     }
     let _ = writeln!(out, "    /// Anything no schema describes, as it was.");
@@ -682,7 +717,62 @@ fn first_paragraph(description: &str) -> String {
         .map(str::trim)
         .collect::<Vec<_>>()
         .join("\n");
-    inline_references(&paragraph, description)
+    escape_stray_backticks(&inline_references(&paragraph, description))
+}
+
+/// `text` with the backticks that would leave a code span open escaped.
+///
+/// Schema prose has the odd typo, such as a code span opened with one
+/// backtick and closed with two. A run of backticks closes a code span only when it is as long as the run
+/// that opened it, so a longer one closes the span and its excess is
+/// escaped, and a span left open at the end has its opening run escaped.
+fn escape_stray_backticks(text: &str) -> String {
+    // Each run of backticks: where it starts, how long it is, and how many
+    // of its backticks, from the end, are to be escaped.
+    let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'`' && (index == 0 || bytes[index - 1] != b'\\') {
+            let start = index;
+            while index < bytes.len() && bytes[index] == b'`' {
+                index += 1;
+            }
+            runs.push((start, index - start, 0));
+        } else {
+            index += 1;
+        }
+    }
+    let mut open: Option<usize> = None;
+    for run in 0..runs.len() {
+        match open {
+            None => open = Some(run),
+            Some(opener) => {
+                let width = runs[opener].1;
+                if runs[run].1 >= width {
+                    runs[run].2 = runs[run].1 - width;
+                    open = None;
+                }
+            }
+        }
+    }
+    if let Some(opener) = open {
+        runs[opener].2 = runs[opener].1;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (start, len, escaped) in runs {
+        if escaped == 0 {
+            continue;
+        }
+        out.push_str(&text[copied..start + len - escaped]);
+        for _ in 0..escaped {
+            out.push_str("\\`");
+        }
+        copied = start + len;
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// `[text][label]` and `[label]` as `[text](url)`, from `[label]: url` in

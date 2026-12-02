@@ -8,7 +8,7 @@
 
 use crate::client::{Client, RequestError};
 use crate::sig::{Scheme, SenderKey, rfc9421, signature};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use http::header::{HeaderMap, HeaderName, HeaderValue};
 use std::fmt;
 use std::time::Duration;
 use url::Url;
@@ -17,6 +17,7 @@ const ACTIVITY_JSON: &str = "application/activity+json";
 
 /// Why a delivery did not go through.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum DeliveryError {
     /// The request was not answered, or was refused before it was sent.
     Request(RequestError),
@@ -33,6 +34,7 @@ pub enum DeliveryError {
     },
     /// The inbox answered with a status other than success.
     Status {
+        /// The status it answered with.
         status: u16,
         /// What the inbox asked for with `Retry-After`, in seconds.
         retry_after: Option<Duration>,

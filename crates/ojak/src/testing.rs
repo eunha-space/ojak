@@ -13,6 +13,9 @@
 //!     easy cases and wrong about a lease is the kind of bug that loses
 //!     deliveries once a week, so each backend runs them in its own tests,
 //!     over its own storage.
+//!
+//! This module is for tests, and is not held to semantic versioning: what it
+//! exports may change in any release, a patch release included.
 
 use crate::client::ClientConfig;
 use crate::kv::KvStore;
@@ -26,9 +29,9 @@ use url::Url;
 
 /// The private key every [`Remote`] actor signs with: RFC 9421's test key,
 /// which is public, and so fit for nothing but tests.
-pub const PRIVATE_KEY_PEM: &str = include_str!("../tests/fixtures/rfc9421_test_key_rsa.pem");
+pub const PRIVATE_KEY_PEM: &str = include_str!("testing/rfc9421_test_key_rsa.pem");
 /// Its public key, which every [`Remote`] actor publishes.
-pub const PUBLIC_KEY_PEM: &str = include_str!("../tests/fixtures/rfc9421_test_key_rsa_public.pem");
+pub const PUBLIC_KEY_PEM: &str = include_str!("testing/rfc9421_test_key_rsa_public.pem");
 
 /// A client configuration that may reach the loopback interface, where a
 /// [`Remote`] runs. Never use it outside tests: the client refuses private

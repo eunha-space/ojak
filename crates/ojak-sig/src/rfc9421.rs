@@ -22,6 +22,7 @@ use sha2::{Digest as _, Sha256};
 
 /// Headers produced by [`sign_request`], to attach to the outgoing request.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SignedHeaders {
     /// Value for the `Signature-Input` header.
     pub signature_input: String,
@@ -36,6 +37,7 @@ pub struct SignedHeaders {
 
 /// A signature algorithm this module can produce and check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Algorithm {
     /// RSASSA-PKCS1-v1_5 over SHA-256. What Mastodon signs with today, because
     /// it is what its RSA actor keys support.
@@ -64,6 +66,7 @@ impl Algorithm {
 }
 
 /// The private key a signature is made with.
+#[non_exhaustive]
 pub enum SigningKey<'a> {
     /// PKCS#8 or PKCS#1 PEM-encoded RSA private key, parsed each time.
     RsaPem(&'a str),
@@ -96,6 +99,7 @@ impl SigningKey<'_> {
 }
 
 /// The public key a signature is checked against.
+#[non_exhaustive]
 pub enum VerifyingKey<'a> {
     /// PEM-encoded RSA public key.
     RsaPem(&'a str),

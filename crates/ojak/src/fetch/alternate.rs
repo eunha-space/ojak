@@ -9,7 +9,7 @@
 //! reads the header, and [`html_alternate`], with the `html` feature, the
 //! page.
 
-use reqwest::header::HeaderMap;
+use http::header::HeaderMap;
 
 /// The types an alternate link has to carry to name an ActivityPub object,
 /// in the order they are looked for: Mastodon's

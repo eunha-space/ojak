@@ -227,6 +227,7 @@ fn is_host(host: &str) -> bool {
 
 /// An actor a WebFinger answer names.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Named {
     /// The actor's `id`.
     pub id: Url,
@@ -238,6 +239,7 @@ pub struct Named {
 
 /// What a WebFinger answer says of an address.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Found {
     /// The `subject`: the canonical `acct:` URI, when the host gives one.
     pub subject: Option<String>,
@@ -304,6 +306,7 @@ impl Found {
 /// A handle resolved through WebFinger: the handle its host gave as the
 /// `subject`, and the actor the answer's first ActivityPub `self` link names.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Resolved {
     /// The canonical handle, as the host spells it.
     pub address: Address,
@@ -315,22 +318,44 @@ pub struct Resolved {
 
 /// Why a handle could not be resolved.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ResolveError {
     /// A host could not be asked, or did not answer with a JRD. A `410
     /// Gone` is here, with its status: the handle is gone from its host.
     Fetch(FetchError),
     /// The answer for `asked` has no `subject`.
-    NoSubject { asked: String },
+    NoSubject {
+        /// The resource WebFinger was asked about.
+        asked: String,
+    },
     /// The answer for `asked` names no ActivityPub actor.
-    NoActor { asked: String },
+    NoActor {
+        /// The resource WebFinger was asked about.
+        asked: String,
+    },
     /// The `subject` of the answer for `asked` is not a handle.
-    BadSubject { asked: String, subject: String },
+    BadSubject {
+        /// The resource WebFinger was asked about.
+        asked: String,
+        /// The `subject` it answered with.
+        subject: String,
+    },
     /// The handle the answer for `asked` gave as canonical names yet
     /// another one, `stopped_at`.
-    TooManyRedirects { asked: String, stopped_at: String },
+    TooManyRedirects {
+        /// The resource WebFinger was first asked about.
+        asked: String,
+        /// The handle the last answer named, which was not followed.
+        stopped_at: String,
+    },
     /// The handle, resolved, names another actor than the one it was
     /// expected to.
-    NotLoopingBack { handle: String, actor: String },
+    NotLoopingBack {
+        /// The handle.
+        handle: String,
+        /// The actor it resolved to.
+        actor: String,
+    },
 }
 
 impl ResolveError {

@@ -58,7 +58,7 @@ impl PostgresQueue {
     pub fn with_table(pool: PgPool, table: &str) -> Result<Self, QueueError> {
         Ok(Self {
             pool,
-            table: table_name(table).map_err(QueueError)?,
+            table: table_name(table).map_err(QueueError::new)?,
         })
     }
 
@@ -192,12 +192,12 @@ fn holds_nul(value: &Value) -> bool {
 }
 
 fn error(error: sqlx::Error) -> QueueError {
-    QueueError(error.to_string())
+    QueueError::from_source(error)
 }
 
 fn id(id: &str) -> Result<i64, QueueError> {
     id.parse()
-        .map_err(|_| QueueError(format!("not a job id: {id}")))
+        .map_err(|_| QueueError::new(format!("not a job id: {id}")))
 }
 
 impl Queue for PostgresQueue {

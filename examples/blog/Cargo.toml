@@ -4,6 +4,7 @@ description = "A blog that federates, built with Ojak: the example the tutorial 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 publish = false
 
 [dependencies]

@@ -14,22 +14,16 @@
 
 use serde_json::Value;
 use std::collections::HashMap;
-use std::fmt;
 use std::future::Future;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// A failure in the store backend itself.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KvError(pub String);
+use crate::backend_error::{Repr, backend_error};
 
-impl fmt::Display for KvError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
+backend_error! {
+    /// A failure in the store backend itself.
+    KvError
 }
-
-impl std::error::Error for KvError {}
 
 /// A key-value store backend.
 ///
@@ -155,6 +149,7 @@ impl Entries {
 }
 
 impl MemoryKvStore {
+    /// An empty store.
     #[must_use]
     pub fn new() -> Self {
         Self::default()

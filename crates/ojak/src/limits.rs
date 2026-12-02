@@ -184,6 +184,7 @@ fn longest_text(value: &Value) -> usize {
 
 /// A bound [`PayloadLimits`] sets.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum Limit {
     /// [`PayloadLimits::max_tags`].
     Tags,
@@ -217,6 +218,7 @@ impl Limit {
 
 /// An object over one of the bounds [`PayloadLimits`] sets.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct LimitExceeded {
     /// The bound it is over.
     pub limit: Limit,

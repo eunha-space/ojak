@@ -61,6 +61,7 @@ const CANONICALIZATION_BUDGET: usize = 4_096;
 
 /// A node or value in an RDF statement.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[non_exhaustive]
 pub enum Term {
     /// An absolute IRI.
     Iri(String),
@@ -69,17 +70,24 @@ pub enum Term {
     /// A literal: its lexical form, its datatype IRI, and its language tag
     /// when the datatype is `rdf:langString`.
     Literal {
+        /// The lexical form.
         value: String,
+        /// The datatype's IRI.
         datatype: String,
+        /// The language tag, for an `rdf:langString`.
         language: Option<String>,
     },
 }
 
 /// One RDF statement, in the default graph or a named one.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[non_exhaustive]
 pub struct Quad {
+    /// What the statement is about: an IRI or a blank node.
     pub subject: Term,
+    /// The property's IRI.
     pub predicate: String,
+    /// The property's value.
     pub object: Term,
     /// `None` for the default graph.
     pub graph: Option<Term>,

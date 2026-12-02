@@ -5497,7 +5497,7 @@ pub struct Endpoints {
     /// {@link OrderedCollection} objects containing objects addressed to the
     /// [Public](https://www.w3.org/TR/activitypub/#public-addressing) special
     /// collection.  Reading from the `sharedInbox` endpoint MUST NOT present
-    /// objects which are not addressed to the `Public`` endpoint.
+    /// objects which are not addressed to the `Public`\` endpoint.
     pub shared_inbox: Option<Iri>,
     /// Upload endpoint URI for this user for binary data, such as an image or
     /// video, as described in the [ActivityPub Media
@@ -11055,7 +11055,7 @@ pub struct Object {
     pub name: Text,
     /// The date and time describing the actual or expected ending time of
     /// the object.  When used with an {@link Activity} object, for instance,
-    /// the `endTime`` property specifies the moment the activity concluded
+    /// the `endTime`\` property specifies the moment the activity concluded
     /// or is expected to conclude.
     pub end_time: Option<String>,
     /// Identifies the entity (e.g. an application) that generated the object.
@@ -18424,13 +18424,19 @@ impl ToJson for View {
 
 /// A value of [`Application`], [`Group`], [`Organization`], [`Person`], [`Service`], or of a type extending one of them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum AnyActor {
     /// A reference, by IRI.
     Iri(Iri),
+    /// An [`Application`].
     Application(Box<Application>),
+    /// A [`Group`].
     Group(Box<Group>),
+    /// An [`Organization`].
     Organization(Box<Organization>),
+    /// A [`Person`].
     Person(Box<Person>),
+    /// A [`Service`].
     Service(Box<Service>),
     /// Anything no schema describes, as it was.
     Other(Value),
@@ -18521,13 +18527,19 @@ impl ToJson for AnyActor {
 
 /// A value of [`Collection`], or of a type extending one of them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum AnyCollection {
     /// A reference, by IRI.
     Iri(Iri),
+    /// A [`Collection`].
     Collection(Box<Collection>),
+    /// A [`CollectionPage`].
     CollectionPage(Box<CollectionPage>),
+    /// A [`FeaturedCollection`].
     FeaturedCollection(Box<FeaturedCollection>),
+    /// An [`OrderedCollection`].
     OrderedCollection(Box<OrderedCollection>),
+    /// An [`OrderedCollectionPage`].
     OrderedCollectionPage(Box<OrderedCollectionPage>),
     /// Anything no schema describes, as it was.
     Other(Value),
@@ -18618,10 +18630,13 @@ impl ToJson for AnyCollection {
 
 /// A value of [`CollectionPage`], or of a type extending one of them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum AnyCollectionPage {
     /// A reference, by IRI.
     Iri(Iri),
+    /// A [`CollectionPage`].
     CollectionPage(Box<CollectionPage>),
+    /// An [`OrderedCollectionPage`].
     OrderedCollectionPage(Box<OrderedCollectionPage>),
     /// Anything no schema describes, as it was.
     Other(Value),
@@ -18688,10 +18703,13 @@ impl ToJson for AnyCollectionPage {
 
 /// A value of [`DidService`], or of a type extending one of them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum AnyDidService {
     /// A reference, by IRI.
     Iri(Iri),
+    /// A [`DidService`].
     DidService(Box<DidService>),
+    /// An [`Export`].
     Export(Box<Export>),
     /// Anything no schema describes, as it was.
     Other(Value),
@@ -18758,77 +18776,147 @@ impl ToJson for AnyDidService {
 
 /// A value of [`Object`], or of a type extending one of them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum AnyObject {
     /// A reference, by IRI.
     Iri(Iri),
+    /// An [`Accept`].
     Accept(Box<Accept>),
+    /// An [`Activity`].
     Activity(Box<Activity>),
+    /// An [`Add`].
     Add(Box<Add>),
+    /// An [`Agreement`].
     Agreement(Box<Agreement>),
+    /// An [`Announce`].
     Announce(Box<Announce>),
+    /// An [`AnnounceAuthorization`].
     AnnounceAuthorization(Box<AnnounceAuthorization>),
+    /// An [`AnnounceRequest`].
     AnnounceRequest(Box<AnnounceRequest>),
+    /// An [`Application`].
     Application(Box<Application>),
+    /// An [`Arrive`].
     Arrive(Box<Arrive>),
+    /// An [`Article`].
     Article(Box<Article>),
+    /// An [`Audio`].
     Audio(Box<Audio>),
+    /// A [`Block`].
     Block(Box<Block>),
+    /// A [`ChatMessage`].
     ChatMessage(Box<ChatMessage>),
+    /// A [`Collection`].
     Collection(Box<Collection>),
+    /// A [`CollectionPage`].
     CollectionPage(Box<CollectionPage>),
+    /// A [`Create`].
     Create(Box<Create>),
+    /// A [`Delete`].
     Delete(Box<Delete>),
+    /// A [`Dislike`].
     Dislike(Box<Dislike>),
+    /// A [`Document`].
     Document(Box<Document>),
+    /// An [`Emoji`].
     Emoji(Box<Emoji>),
+    /// An [`EmojiReact`].
     EmojiReact(Box<EmojiReact>),
+    /// An [`Event`].
     Event(Box<Event>),
+    /// A [`FeatureAuthorization`].
     FeatureAuthorization(Box<FeatureAuthorization>),
+    /// A [`FeatureRequest`].
     FeatureRequest(Box<FeatureRequest>),
+    /// A [`FeaturedCollection`].
     FeaturedCollection(Box<FeaturedCollection>),
+    /// A [`FeaturedItem`].
     FeaturedItem(Box<FeaturedItem>),
+    /// A [`Flag`].
     Flag(Box<Flag>),
+    /// A [`Follow`].
     Follow(Box<Follow>),
+    /// A [`Group`].
     Group(Box<Group>),
+    /// An [`Ignore`].
     Ignore(Box<Ignore>),
+    /// An [`Image`].
     Image(Box<Image>),
+    /// An [`IntransitiveActivity`].
     IntransitiveActivity(Box<IntransitiveActivity>),
+    /// An [`Invite`].
     Invite(Box<Invite>),
+    /// A [`Join`].
     Join(Box<Join>),
+    /// A [`Leave`].
     Leave(Box<Leave>),
+    /// A [`Like`].
     Like(Box<Like>),
+    /// A [`LikeAuthorization`].
     LikeAuthorization(Box<LikeAuthorization>),
+    /// A [`LikeRequest`].
     LikeRequest(Box<LikeRequest>),
+    /// A [`Listen`].
     Listen(Box<Listen>),
+    /// A [`Move`].
     Move(Box<Move>),
+    /// A [`Note`].
     Note(Box<Note>),
+    /// An [`Object`].
     Object(Box<Object>),
+    /// An [`Offer`].
     Offer(Box<Offer>),
+    /// An [`OrderedCollection`].
     OrderedCollection(Box<OrderedCollection>),
+    /// An [`OrderedCollectionPage`].
     OrderedCollectionPage(Box<OrderedCollectionPage>),
+    /// An [`Organization`].
     Organization(Box<Organization>),
+    /// A [`Page`].
     Page(Box<Page>),
+    /// A [`Person`].
     Person(Box<Person>),
+    /// A [`Place`].
     Place(Box<Place>),
+    /// A [`Profile`].
     Profile(Box<Profile>),
+    /// A [`Proposal`].
     Proposal(Box<Proposal>),
+    /// A [`Question`].
     Question(Box<Question>),
+    /// A [`QuoteAuthorization`].
     QuoteAuthorization(Box<QuoteAuthorization>),
+    /// A [`QuoteRequest`].
     QuoteRequest(Box<QuoteRequest>),
+    /// A [`Read`].
     Read(Box<Read>),
+    /// A [`Reject`].
     Reject(Box<Reject>),
+    /// A [`Relationship`].
     Relationship(Box<Relationship>),
+    /// A [`Remove`].
     Remove(Box<Remove>),
+    /// A [`ReplyAuthorization`].
     ReplyAuthorization(Box<ReplyAuthorization>),
+    /// A [`ReplyRequest`].
     ReplyRequest(Box<ReplyRequest>),
+    /// A [`Service`].
     Service(Box<Service>),
+    /// A [`TentativeAccept`].
     TentativeAccept(Box<TentativeAccept>),
+    /// A [`TentativeReject`].
     TentativeReject(Box<TentativeReject>),
+    /// A [`Tombstone`].
     Tombstone(Box<Tombstone>),
+    /// A [`Travel`].
     Travel(Box<Travel>),
+    /// An [`Undo`].
     Undo(Box<Undo>),
+    /// An [`Update`].
     Update(Box<Update>),
+    /// A [`Video`].
     Video(Box<Video>),
+    /// A [`View`].
     View(Box<View>),
     /// Anything no schema describes, as it was.
     Other(Value),
@@ -19411,10 +19499,13 @@ impl ToJson for AnyObject {
 
 /// A value of [`OrderedCollection`], or of a type extending one of them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum AnyOrderedCollection {
     /// A reference, by IRI.
     Iri(Iri),
+    /// A [`FeaturedCollection`].
     FeaturedCollection(Box<FeaturedCollection>),
+    /// An [`OrderedCollection`].
     OrderedCollection(Box<OrderedCollection>),
     /// Anything no schema describes, as it was.
     Other(Value),
@@ -19481,8 +19572,11 @@ impl ToJson for AnyOrderedCollection {
 
 /// A value of `Boolean`, `DateTime`, or of a type extending one of them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum BooleanOrDateTime {
+    /// A boolean.
     Boolean(bool),
+    /// A date and time, as written.
     DateTime(String),
     /// Anything no schema describes, as it was.
     Other(Value),
@@ -19515,9 +19609,11 @@ impl ToJson for BooleanOrDateTime {
 
 /// A value of `Iri`, `Units`, or of a type extending one of them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum IriOrUnits {
     /// A reference, by IRI.
     Iri(Iri),
+    /// A unit of length.
     Units(Units),
     /// Anything no schema describes, as it was.
     Other(Value),
@@ -19572,11 +19668,15 @@ impl ToJson for IriOrUnits {
 
 /// A value of `Iri`, [`Link`], or of a type extending one of them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum LinkOrIri {
     /// A reference, by IRI.
     Iri(Iri),
+    /// A [`Hashtag`].
     Hashtag(Box<Hashtag>),
+    /// A [`Link`].
     Link(Box<Link>),
+    /// A [`Mention`].
     Mention(Box<Mention>),
     /// Anything no schema describes, as it was.
     Other(Value),
@@ -19646,80 +19746,153 @@ impl ToJson for LinkOrIri {
 
 /// A value of [`Link`], [`Object`], or of a type extending one of them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum LinkOrObject {
     /// A reference, by IRI.
     Iri(Iri),
+    /// An [`Accept`].
     Accept(Box<Accept>),
+    /// An [`Activity`].
     Activity(Box<Activity>),
+    /// An [`Add`].
     Add(Box<Add>),
+    /// An [`Agreement`].
     Agreement(Box<Agreement>),
+    /// An [`Announce`].
     Announce(Box<Announce>),
+    /// An [`AnnounceAuthorization`].
     AnnounceAuthorization(Box<AnnounceAuthorization>),
+    /// An [`AnnounceRequest`].
     AnnounceRequest(Box<AnnounceRequest>),
+    /// An [`Application`].
     Application(Box<Application>),
+    /// An [`Arrive`].
     Arrive(Box<Arrive>),
+    /// An [`Article`].
     Article(Box<Article>),
+    /// An [`Audio`].
     Audio(Box<Audio>),
+    /// A [`Block`].
     Block(Box<Block>),
+    /// A [`ChatMessage`].
     ChatMessage(Box<ChatMessage>),
+    /// A [`Collection`].
     Collection(Box<Collection>),
+    /// A [`CollectionPage`].
     CollectionPage(Box<CollectionPage>),
+    /// A [`Create`].
     Create(Box<Create>),
+    /// A [`Delete`].
     Delete(Box<Delete>),
+    /// A [`Dislike`].
     Dislike(Box<Dislike>),
+    /// A [`Document`].
     Document(Box<Document>),
+    /// An [`Emoji`].
     Emoji(Box<Emoji>),
+    /// An [`EmojiReact`].
     EmojiReact(Box<EmojiReact>),
+    /// An [`Event`].
     Event(Box<Event>),
+    /// A [`FeatureAuthorization`].
     FeatureAuthorization(Box<FeatureAuthorization>),
+    /// A [`FeatureRequest`].
     FeatureRequest(Box<FeatureRequest>),
+    /// A [`FeaturedCollection`].
     FeaturedCollection(Box<FeaturedCollection>),
+    /// A [`FeaturedItem`].
     FeaturedItem(Box<FeaturedItem>),
+    /// A [`Flag`].
     Flag(Box<Flag>),
+    /// A [`Follow`].
     Follow(Box<Follow>),
+    /// A [`Group`].
     Group(Box<Group>),
+    /// A [`Hashtag`].
     Hashtag(Box<Hashtag>),
+    /// An [`Ignore`].
     Ignore(Box<Ignore>),
+    /// An [`Image`].
     Image(Box<Image>),
+    /// An [`IntransitiveActivity`].
     IntransitiveActivity(Box<IntransitiveActivity>),
+    /// An [`Invite`].
     Invite(Box<Invite>),
+    /// A [`Join`].
     Join(Box<Join>),
+    /// A [`Leave`].
     Leave(Box<Leave>),
+    /// A [`Like`].
     Like(Box<Like>),
+    /// A [`LikeAuthorization`].
     LikeAuthorization(Box<LikeAuthorization>),
+    /// A [`LikeRequest`].
     LikeRequest(Box<LikeRequest>),
+    /// A [`Link`].
     Link(Box<Link>),
+    /// A [`Listen`].
     Listen(Box<Listen>),
+    /// A [`Mention`].
     Mention(Box<Mention>),
+    /// A [`Move`].
     Move(Box<Move>),
+    /// A [`Note`].
     Note(Box<Note>),
+    /// An [`Object`].
     Object(Box<Object>),
+    /// An [`Offer`].
     Offer(Box<Offer>),
+    /// An [`OrderedCollection`].
     OrderedCollection(Box<OrderedCollection>),
+    /// An [`OrderedCollectionPage`].
     OrderedCollectionPage(Box<OrderedCollectionPage>),
+    /// An [`Organization`].
     Organization(Box<Organization>),
+    /// A [`Page`].
     Page(Box<Page>),
+    /// A [`Person`].
     Person(Box<Person>),
+    /// A [`Place`].
     Place(Box<Place>),
+    /// A [`Profile`].
     Profile(Box<Profile>),
+    /// A [`Proposal`].
     Proposal(Box<Proposal>),
+    /// A [`Question`].
     Question(Box<Question>),
+    /// A [`QuoteAuthorization`].
     QuoteAuthorization(Box<QuoteAuthorization>),
+    /// A [`QuoteRequest`].
     QuoteRequest(Box<QuoteRequest>),
+    /// A [`Read`].
     Read(Box<Read>),
+    /// A [`Reject`].
     Reject(Box<Reject>),
+    /// A [`Relationship`].
     Relationship(Box<Relationship>),
+    /// A [`Remove`].
     Remove(Box<Remove>),
+    /// A [`ReplyAuthorization`].
     ReplyAuthorization(Box<ReplyAuthorization>),
+    /// A [`ReplyRequest`].
     ReplyRequest(Box<ReplyRequest>),
+    /// A [`Service`].
     Service(Box<Service>),
+    /// A [`TentativeAccept`].
     TentativeAccept(Box<TentativeAccept>),
+    /// A [`TentativeReject`].
     TentativeReject(Box<TentativeReject>),
+    /// A [`Tombstone`].
     Tombstone(Box<Tombstone>),
+    /// A [`Travel`].
     Travel(Box<Travel>),
+    /// An [`Undo`].
     Undo(Box<Undo>),
+    /// An [`Update`].
     Update(Box<Update>),
+    /// A [`Video`].
     Video(Box<Video>),
+    /// A [`View`].
     View(Box<View>),
     /// Anything no schema describes, as it was.
     Other(Value),
@@ -20321,81 +20494,155 @@ impl ToJson for LinkOrObject {
 
 /// A value of [`PropertyValue`], [`Link`], [`Object`], or of a type extending one of them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum LinkOrObjectOrPropertyValue {
     /// A reference, by IRI.
     Iri(Iri),
+    /// An [`Accept`].
     Accept(Box<Accept>),
+    /// An [`Activity`].
     Activity(Box<Activity>),
+    /// An [`Add`].
     Add(Box<Add>),
+    /// An [`Agreement`].
     Agreement(Box<Agreement>),
+    /// An [`Announce`].
     Announce(Box<Announce>),
+    /// An [`AnnounceAuthorization`].
     AnnounceAuthorization(Box<AnnounceAuthorization>),
+    /// An [`AnnounceRequest`].
     AnnounceRequest(Box<AnnounceRequest>),
+    /// An [`Application`].
     Application(Box<Application>),
+    /// An [`Arrive`].
     Arrive(Box<Arrive>),
+    /// An [`Article`].
     Article(Box<Article>),
+    /// An [`Audio`].
     Audio(Box<Audio>),
+    /// A [`Block`].
     Block(Box<Block>),
+    /// A [`ChatMessage`].
     ChatMessage(Box<ChatMessage>),
+    /// A [`Collection`].
     Collection(Box<Collection>),
+    /// A [`CollectionPage`].
     CollectionPage(Box<CollectionPage>),
+    /// A [`Create`].
     Create(Box<Create>),
+    /// A [`Delete`].
     Delete(Box<Delete>),
+    /// A [`Dislike`].
     Dislike(Box<Dislike>),
+    /// A [`Document`].
     Document(Box<Document>),
+    /// An [`Emoji`].
     Emoji(Box<Emoji>),
+    /// An [`EmojiReact`].
     EmojiReact(Box<EmojiReact>),
+    /// An [`Event`].
     Event(Box<Event>),
+    /// A [`FeatureAuthorization`].
     FeatureAuthorization(Box<FeatureAuthorization>),
+    /// A [`FeatureRequest`].
     FeatureRequest(Box<FeatureRequest>),
+    /// A [`FeaturedCollection`].
     FeaturedCollection(Box<FeaturedCollection>),
+    /// A [`FeaturedItem`].
     FeaturedItem(Box<FeaturedItem>),
+    /// A [`Flag`].
     Flag(Box<Flag>),
+    /// A [`Follow`].
     Follow(Box<Follow>),
+    /// A [`Group`].
     Group(Box<Group>),
+    /// A [`Hashtag`].
     Hashtag(Box<Hashtag>),
+    /// An [`Ignore`].
     Ignore(Box<Ignore>),
+    /// An [`Image`].
     Image(Box<Image>),
+    /// An [`IntransitiveActivity`].
     IntransitiveActivity(Box<IntransitiveActivity>),
+    /// An [`Invite`].
     Invite(Box<Invite>),
+    /// A [`Join`].
     Join(Box<Join>),
+    /// A [`Leave`].
     Leave(Box<Leave>),
+    /// A [`Like`].
     Like(Box<Like>),
+    /// A [`LikeAuthorization`].
     LikeAuthorization(Box<LikeAuthorization>),
+    /// A [`LikeRequest`].
     LikeRequest(Box<LikeRequest>),
+    /// A [`Link`].
     Link(Box<Link>),
+    /// A [`Listen`].
     Listen(Box<Listen>),
+    /// A [`Mention`].
     Mention(Box<Mention>),
+    /// A [`Move`].
     Move(Box<Move>),
+    /// A [`Note`].
     Note(Box<Note>),
+    /// An [`Object`].
     Object(Box<Object>),
+    /// An [`Offer`].
     Offer(Box<Offer>),
+    /// An [`OrderedCollection`].
     OrderedCollection(Box<OrderedCollection>),
+    /// An [`OrderedCollectionPage`].
     OrderedCollectionPage(Box<OrderedCollectionPage>),
+    /// An [`Organization`].
     Organization(Box<Organization>),
+    /// A [`Page`].
     Page(Box<Page>),
+    /// A [`Person`].
     Person(Box<Person>),
+    /// A [`Place`].
     Place(Box<Place>),
+    /// A [`Profile`].
     Profile(Box<Profile>),
+    /// A [`PropertyValue`].
     PropertyValue(Box<PropertyValue>),
+    /// A [`Proposal`].
     Proposal(Box<Proposal>),
+    /// A [`Question`].
     Question(Box<Question>),
+    /// A [`QuoteAuthorization`].
     QuoteAuthorization(Box<QuoteAuthorization>),
+    /// A [`QuoteRequest`].
     QuoteRequest(Box<QuoteRequest>),
+    /// A [`Read`].
     Read(Box<Read>),
+    /// A [`Reject`].
     Reject(Box<Reject>),
+    /// A [`Relationship`].
     Relationship(Box<Relationship>),
+    /// A [`Remove`].
     Remove(Box<Remove>),
+    /// A [`ReplyAuthorization`].
     ReplyAuthorization(Box<ReplyAuthorization>),
+    /// A [`ReplyRequest`].
     ReplyRequest(Box<ReplyRequest>),
+    /// A [`Service`].
     Service(Box<Service>),
+    /// A [`TentativeAccept`].
     TentativeAccept(Box<TentativeAccept>),
+    /// A [`TentativeReject`].
     TentativeReject(Box<TentativeReject>),
+    /// A [`Tombstone`].
     Tombstone(Box<Tombstone>),
+    /// A [`Travel`].
     Travel(Box<Travel>),
+    /// An [`Undo`].
     Undo(Box<Undo>),
+    /// An [`Update`].
     Update(Box<Update>),
+    /// A [`Video`].
     Video(Box<Video>),
+    /// A [`View`].
     View(Box<View>),
     /// Anything no schema describes, as it was.
     Other(Value),
@@ -21004,11 +21251,15 @@ impl ToJson for LinkOrObjectOrPropertyValue {
 
 /// A value of [`OrderedCollection`], [`OrderedCollectionPage`], or of a type extending one of them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum OrderedCollectionOrOrderedCollectionPage {
     /// A reference, by IRI.
     Iri(Iri),
+    /// A [`FeaturedCollection`].
     FeaturedCollection(Box<FeaturedCollection>),
+    /// An [`OrderedCollection`].
     OrderedCollection(Box<OrderedCollection>),
+    /// An [`OrderedCollectionPage`].
     OrderedCollectionPage(Box<OrderedCollectionPage>),
     /// Anything no schema describes, as it was.
     Other(Value),

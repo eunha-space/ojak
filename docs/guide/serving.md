@@ -356,7 +356,8 @@ verified before it is asked. A `guard` asks for itself, when it needs to:
     Ok(match ctx.signing().await {
         Signing::Verified(_) => Access::Allow,
         Signing::Blocked(_) => Access::Forbidden,
-        Signing::Unsigned | Signing::Invalid(_) => Access::Unauthorized,
+        // Unsigned, invalid, and whatever a later Ojak tells apart.
+        _ => Access::Unauthorized,
     })
 })
 ~~~~

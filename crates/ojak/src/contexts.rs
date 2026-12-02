@@ -69,6 +69,7 @@ impl Default for Limits {
 
 /// Why a context could not be loaded, or a document's contexts resolved.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// The IRI is not an `http` or `https` URL.
     InvalidIri(String),

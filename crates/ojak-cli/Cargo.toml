@@ -4,6 +4,12 @@ description = "Command-line tools for testing ActivityPub with Ojak"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["activitypub", "fediverse", "inbox", "tunnel"]
+categories = ["command-line-utilities", "development-tools::testing"]
 
 [[bin]]
 name = "ojak"
@@ -14,8 +20,8 @@ anyhow.workspace = true
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
-ojak = { path = "../ojak" }
-ojak-axum = { path = "../ojak-axum" }
+ojak.workspace = true
+ojak-axum.workspace = true
 rand_core = "0.10"
 serde_json.workspace = true
 tempfile = "3"
@@ -26,5 +32,5 @@ url.workspace = true
 workspace = true
 
 [dev-dependencies]
-ojak = { path = "../ojak", features = ["testing"] }
+ojak = { workspace = true, features = ["testing"] }
 tower = { version = "0.5", features = ["util"] }

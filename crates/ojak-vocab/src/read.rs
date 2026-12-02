@@ -55,6 +55,7 @@ impl<T> Read<T> {
 
 /// Why a document could not be read.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ReadError {
     /// The document is not JSON-LD Ojak will process.
     JsonLd(ojak_jsonld::Error),

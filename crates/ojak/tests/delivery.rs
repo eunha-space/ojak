@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use url::Url;
 
-const PRIVATE_KEY: &str = include_str!("fixtures/rfc9421_test_key_rsa.pem");
-const PUBLIC_KEY: &str = include_str!("fixtures/rfc9421_test_key_rsa_public.pem");
+const PRIVATE_KEY: &str = include_str!("../src/testing/rfc9421_test_key_rsa.pem");
+const PUBLIC_KEY: &str = include_str!("../src/testing/rfc9421_test_key_rsa_public.pem");
 const KEY_ID: &str = "https://ojak.example/users/alice#main-key";
 
 /// What the test inbox does with each request.

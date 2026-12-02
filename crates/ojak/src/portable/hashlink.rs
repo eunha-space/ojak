@@ -20,6 +20,7 @@ const SHA2_256: [u8; 2] = [0x12, 0x20];
 pub struct Media {
     /// Its media type, `image/png`.
     pub content_type: String,
+    /// The bytes themselves, whose digest the hashlink carries.
     pub bytes: Vec<u8>,
 }
 

@@ -42,6 +42,7 @@ impl Version {
 pub struct Software {
     /// Lower-case letters, digits and hyphens, as the schema requires.
     pub name: String,
+    /// Its version, such as `4.5.0`.
     pub version: String,
     /// Only in 2.1.
     pub repository: Option<String>,
@@ -52,10 +53,15 @@ pub struct Software {
 /// How much a server is used.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Usage {
+    /// Users in all, or `None` not to say.
     pub users_total: Option<u64>,
+    /// Users active in the last month.
     pub users_active_month: Option<u64>,
+    /// Users active in the last six months.
     pub users_active_halfyear: Option<u64>,
+    /// Posts made on this server.
     pub local_posts: Option<u64>,
+    /// Comments made on this server, for software that tells them from posts.
     pub local_comments: Option<u64>,
 }
 
@@ -63,12 +69,17 @@ pub struct Usage {
 /// 2.0 lacks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeInfo {
+    /// The software the server runs.
     pub software: Software,
     /// `activitypub` unless the server speaks more.
     pub protocols: Vec<String>,
+    /// Third-party sites the server can read from, such as `atom1.0`.
     pub inbound_services: Vec<String>,
+    /// Third-party sites the server can publish to.
     pub outbound_services: Vec<String>,
+    /// Whether anyone can sign up.
     pub open_registrations: bool,
+    /// How much it is used.
     pub usage: Usage,
     /// Free-form, such as `nodeName` and `nodeDescription`.
     pub metadata: Value,

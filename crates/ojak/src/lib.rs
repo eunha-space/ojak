@@ -14,8 +14,12 @@
 //! gateways ([`portable`]), and finding an actor by its handle
 //! ([`webfinger`]).
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs)]
+
 extern crate alloc;
 
+mod backend_error;
 pub mod client;
 pub mod contexts;
 pub mod deliverer;
@@ -29,8 +33,10 @@ pub mod origin;
 pub mod portable;
 pub mod queue;
 pub mod synchronization;
+pub use ojak_jsonld as jsonld;
 pub use ojak_sig as sig;
-pub mod template;
+pub use ojak_vocab as vocab;
+mod template;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod webfinger;

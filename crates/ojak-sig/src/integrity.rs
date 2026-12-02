@@ -38,6 +38,7 @@ const MLDSA44_PUB_MULTICODEC: [u8; 2] = [0x90, 0x24];
 
 /// The cryptosuites this module can verify.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Cryptosuite {
     /// Ed25519 over JCS, the suite Fedify-based servers sign with.
     EddsaJcs2022,
@@ -66,7 +67,9 @@ impl Cryptosuite {
 
 /// A public key resolved from a proof's `verificationMethod`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PublicKey {
+    /// An Ed25519 key, as its 32 raw bytes.
     Ed25519(Box<[u8; 32]>),
     /// An ML-DSA-44 key, as the 1312 bytes FIPS 204 encodes it in.
     MlDsa44(Box<[u8]>),
@@ -726,7 +729,7 @@ mod tests {
 
     #[test]
     fn what_is_not_an_ed25519_or_ml_dsa_44_key_is_refused() {
-        let rsa = include_str!("../../ojak/tests/fixtures/rfc9421_test_key_rsa_public.pem");
+        let rsa = include_str!("../tests/fixtures/rfc9421_test_key_rsa_public.pem");
         assert!(PublicKey::from_spki_pem(rsa).is_err());
         assert!(PublicKey::from_spki_pem("not base64!").is_err());
     }

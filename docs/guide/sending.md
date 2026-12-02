@@ -141,9 +141,11 @@ as a Mastodon server names it in `ALLOWED_PRIVATE_ADDRESSES`.
 
 What is not a document, such as a link's preview page or a media file, an
 application can fetch through the same guard and read itself, as a stream if
-it is large: `Client::request` returns a `reqwest::RequestBuilder` whose URL,
-addresses and redirects are all checked.  `ojak::client::validate_url` checks a
-URL against the same rules without sending anything.
+it is large: `Client::request` returns a `RequestBuilder` whose URL,
+addresses and redirects are all checked, and which sends for a
+`StreamingResponse` read a chunk at a time, or whole up to a limit.
+`ojak::client::validate_url` checks a URL against the same rules without
+sending anything.
 
 
 Fetching documents

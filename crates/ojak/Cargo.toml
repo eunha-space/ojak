@@ -4,12 +4,22 @@ description = "An ActivityPub application framework"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["activitypub", "fediverse", "federation", "mastodon"]
+categories = ["network-programming", "web-programming"]
+
+[package.metadata.docs.rs]
+# Document every feature's items, each marked with the feature it needs.
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 ojak-jsonld.workspace = true
 ojak-sig.workspace = true
-ojak-vocab = { path = "../ojak-vocab" }
-anyhow.workspace = true
+ojak-vocab.workspace = true
 base64.workspace = true
 bs58.workspace = true
 chrono.workspace = true
@@ -43,6 +53,7 @@ testing = []
 metrics = ["dep:metrics"]
 
 [dev-dependencies]
+anyhow.workspace = true
 chrono.workspace = true
 http = "1"
 axum = "0.8"

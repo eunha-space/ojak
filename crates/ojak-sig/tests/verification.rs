@@ -1,10 +1,8 @@
 //! Checking inbound signed requests: every rule, passing and refused.
 
-use ojak_sig::rfc9421;
 use ojak_sig::signature::{self, PrivateKey};
-use ojak_sig::verification::{
-    self, Key, Policy, Rejection, Request, Scheme, key_owner, published_key_pem,
-};
+use ojak_sig::verification::{self, Key, Policy, Rejection, Request, key_owner, published_key_pem};
+use ojak_sig::{Scheme, rfc9421};
 use serde_json::json;
 
 const PRIVATE_KEY: &str = include_str!("fixtures/rfc9421_test_key_rsa.pem");

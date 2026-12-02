@@ -16,6 +16,7 @@ const COMPARE_DELETE: &str = "if redis.call('get', KEYS[1]) == ARGV[1] then retu
 
 /// How a probe's lock is released.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ProbeRelease {
     /// With `EVAL` and the compare-and-delete script.
     #[default]

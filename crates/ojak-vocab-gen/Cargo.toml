@@ -4,6 +4,7 @@ description = "Generates ojak-vocab's types from the vendored vocabulary schemas
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 publish = false
 
 [dependencies]

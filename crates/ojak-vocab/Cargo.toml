@@ -1,8 +1,20 @@
 [package]
 name = "ojak-vocab"
+description = "The Activity Vocabulary and the fediverse's extensions to it as Rust types, without std"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["activitypub", "activitystreams", "fediverse", "vocabulary"]
+categories = ["encoding", "no-std", "data-structures"]
+
+# The schemas build nothing (`ojak-vocab-gen` writes *src/generated.rs* from
+# them by hand), so only their license, which the generated types are under
+# as well, goes with the crate; the test corpus stays in the repository.
+include = ["/src", "/schemas/LICENSE", "/schemas/README.md", "/README.md", "/LICENSE"]
 
 [dependencies]
 ojak-jsonld.workspace = true

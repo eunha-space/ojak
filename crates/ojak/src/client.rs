@@ -13,9 +13,10 @@
 //! or tests, allows that network explicitly with
 //! [`ClientConfig::allow_private`].
 
+use http::header::{HeaderMap, HeaderName, HeaderValue};
+use http::{Method, StatusCode};
 use ipnet::IpNet;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::header::HeaderMap;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -67,6 +68,7 @@ impl Default for ClientConfig {
 
 /// Why a request was not answered.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum RequestError {
     /// The URL is not an `http` or `https` URL with a host.
     InvalidUrl(String),
@@ -76,7 +78,7 @@ pub enum RequestError {
     /// The response was larger than [`ClientConfig::max_response_bytes`].
     TooLarge,
     /// The connection failed, timed out, or broke.
-    Network(reqwest::Error),
+    Network(NetworkError),
 }
 
 impl fmt::Display for RequestError {
@@ -90,15 +92,58 @@ impl fmt::Display for RequestError {
     }
 }
 
-impl std::error::Error for RequestError {}
+impl std::error::Error for RequestError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Network(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// A connection that failed, timed out, or broke: what
+/// [`RequestError::Network`] carries. What the HTTP library said is its
+/// [`source`](std::error::Error::source).
+#[derive(Debug)]
+pub struct NetworkError(reqwest::Error);
+
+impl NetworkError {
+    /// Whether the request timed out.
+    #[must_use]
+    pub fn is_timeout(&self) -> bool {
+        self.0.is_timeout()
+    }
+
+    /// Whether no connection could be made.
+    #[must_use]
+    pub fn is_connect(&self) -> bool {
+        self.0.is_connect()
+    }
+}
+
+impl fmt::Display for NetworkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for NetworkError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
 
 /// A response, read in full.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Response {
+    /// The status code.
     pub status: u16,
+    /// The response's headers.
     pub headers: HeaderMap,
     /// Where the response came from, after any redirects.
     pub url: Url,
+    /// The body, no larger than [`ClientConfig::max_response_bytes`].
     pub body: Vec<u8>,
 }
 
@@ -144,7 +189,7 @@ impl Client {
                 }
             }))
             .build()
-            .map_err(RequestError::Network)?;
+            .map_err(|error| RequestError::Network(NetworkError(error)))?;
         // A delivery is not redirected: the inbox is where the signature says
         // it is going, and a redirected POST would carry the body elsewhere.
         // A signed GET follows its redirects itself, signing each hop for
@@ -152,7 +197,7 @@ impl Client {
         let direct = builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(RequestError::Network)?;
+            .map_err(|error| RequestError::Network(NetworkError(error)))?;
         Ok(Self {
             get,
             direct,
@@ -244,13 +289,9 @@ impl Client {
     /// # Errors
     ///
     /// When `url` is refused, as [`validate_url`].
-    pub fn request(
-        &self,
-        method: reqwest::Method,
-        url: &Url,
-    ) -> Result<reqwest::RequestBuilder, RequestError> {
+    pub fn request(&self, method: Method, url: &Url) -> Result<RequestBuilder, RequestError> {
         validate_url(url, &self.config.allow_private)?;
-        Ok(self.get.request(method, url.clone()))
+        Ok(RequestBuilder(self.get.request(method, url.clone())))
     }
 
     async fn read(&self, mut response: reqwest::Response) -> Result<Response, RequestError> {
@@ -265,7 +306,7 @@ impl Client {
             return Err(RequestError::TooLarge);
         }
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(RequestError::Network)? {
+        while let Some(chunk) = response.chunk().await.map_err(classify)? {
             if body.len() + chunk.len() > limit {
                 return Err(RequestError::TooLarge);
             }
@@ -280,12 +321,117 @@ impl Client {
     }
 }
 
-impl From<reqwest::Error> for RequestError {
-    /// A refusal from the resolver or a redirect comes back as
-    /// [`RequestError::Refused`]; anything else is
-    /// [`RequestError::Network`].
-    fn from(error: reqwest::Error) -> Self {
-        classify(error)
+/// A request [`Client::request`] made, for the caller to add headers, a
+/// body or a shorter timeout to before it [sends](RequestBuilder::send) it.
+#[derive(Debug)]
+#[must_use = "a request does nothing until it is sent"]
+pub struct RequestBuilder(reqwest::RequestBuilder);
+
+impl RequestBuilder {
+    /// Add a header. A name or value that is not a valid header makes
+    /// [`send`](Self::send) fail.
+    pub fn header<K, V>(self, name: K, value: V) -> Self
+    where
+        HeaderName: TryFrom<K>,
+        <HeaderName as TryFrom<K>>::Error: Into<http::Error>,
+        HeaderValue: TryFrom<V>,
+        <HeaderValue as TryFrom<V>>::Error: Into<http::Error>,
+    {
+        Self(self.0.header(name, value))
+    }
+
+    /// Add every header in `headers`.
+    pub fn headers(self, headers: HeaderMap) -> Self {
+        Self(self.0.headers(headers))
+    }
+
+    /// Send `body` with the request.
+    pub fn body(self, body: impl Into<Vec<u8>>) -> Self {
+        Self(self.0.body(body.into()))
+    }
+
+    /// Give up on the whole request after `timeout`, if that is sooner than
+    /// the client's own [`ClientConfig::timeout`].
+    pub fn timeout(self, timeout: Duration) -> Self {
+        Self(self.0.timeout(timeout))
+    }
+
+    /// Send the request, and wait for the response's head; the body is read
+    /// from the [`StreamingResponse`].
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError::Refused`] when an address or a redirect is refused,
+    /// and [`RequestError::Network`] when the request fails otherwise.
+    pub async fn send(self) -> Result<StreamingResponse, RequestError> {
+        self.0.send().await.map(StreamingResponse).map_err(classify)
+    }
+}
+
+/// A response whose body has not been read yet: what
+/// [`RequestBuilder::send`] answers with. Nothing bounds the body but how
+/// the caller reads it.
+#[derive(Debug)]
+pub struct StreamingResponse(reqwest::Response);
+
+impl StreamingResponse {
+    /// The status code.
+    #[must_use]
+    pub fn status(&self) -> StatusCode {
+        self.0.status()
+    }
+
+    /// The response's headers.
+    #[must_use]
+    pub fn headers(&self) -> &HeaderMap {
+        self.0.headers()
+    }
+
+    /// Where the response came from, after any redirects.
+    #[must_use]
+    pub fn url(&self) -> &Url {
+        self.0.url()
+    }
+
+    /// The body's length, when the response says it.
+    #[must_use]
+    pub fn content_length(&self) -> Option<u64> {
+        self.0.content_length()
+    }
+
+    /// The body's next chunk, or `None` at its end.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError::Network`] when the connection breaks or times out.
+    pub async fn chunk(&mut self) -> Result<Option<Vec<u8>>, RequestError> {
+        match self.0.chunk().await {
+            Ok(chunk) => Ok(chunk.map(Vec::from)),
+            Err(error) => Err(classify(error)),
+        }
+    }
+
+    /// The whole body, if it is no larger than `limit` bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError::TooLarge`] past `limit`, and
+    /// [`RequestError::Network`] when the connection breaks or times out.
+    pub async fn bytes(mut self, limit: usize) -> Result<Vec<u8>, RequestError> {
+        if self
+            .content_length()
+            .is_some_and(|length| length > limit as u64)
+        {
+            return Err(RequestError::TooLarge);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = self.chunk().await? {
+            if body.len() + chunk.len() > limit {
+                return Err(RequestError::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
     }
 }
 
@@ -299,7 +445,7 @@ fn classify(error: reqwest::Error) -> RequestError {
         }
         source = current.source();
     }
-    RequestError::Network(error)
+    RequestError::Network(NetworkError(error))
 }
 
 /// A refusal, carried through reqwest's error types from the resolver or the

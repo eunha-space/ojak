@@ -45,9 +45,9 @@ use crate::portable::{self, DidResolver};
 use crate::portable::{ApUri, Hashlink, Media};
 use crate::sig::{Scheme, SenderKey};
 use crate::sig::{rfc9421, signature};
+use http::header::{HeaderMap, HeaderValue};
 use ojak_vocab::json::{FromJson, ToJson};
 use ojak_vocab::{Read, ReadError, Registry, read_reporting};
-use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
@@ -63,6 +63,7 @@ pub const PORTABLE_ACCEPT: &str =
 
 /// Why a fetch did not produce a document.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum FetchError {
     /// The request was not answered, or was refused before it was sent.
     Request(RequestError),
@@ -81,11 +82,21 @@ pub enum FetchError {
     NoId,
     /// The document's `id` is not on the origin it was served from, and
     /// nothing else vouches for it.
-    CrossOrigin { id: String, url: Url },
+    CrossOrigin {
+        /// The `id` the document gives itself.
+        id: String,
+        /// Where it was served from, after any redirects.
+        url: Url,
+    },
     /// The document names an author, in `attributedTo` or `actor`, on
     /// another origin than its own `id`: its server cannot vouch that the
     /// author wrote it.
-    ForeignAuthor { id: String, author: String },
+    ForeignAuthor {
+        /// The document's `id`.
+        id: String,
+        /// The author it names.
+        author: String,
+    },
     /// The document was established but is not a value of the type asked
     /// for.
     Read(ReadError),
@@ -153,6 +164,7 @@ impl From<RequestError> for FetchError {
 
 /// A document, fetched and established as what it says it is.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Document {
     /// Its `id`.
     pub id: String,
@@ -164,6 +176,7 @@ pub struct Document {
 
 /// A document fetched, established and read into a vocabulary type.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Typed<T> {
     /// The document as it came, with where it came from.
     pub document: Document,

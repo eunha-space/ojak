@@ -28,8 +28,8 @@ use std::sync::Arc;
 /// hosts of someone else's choosing.
 pub const MAX_GATEWAYS: usize = 5;
 
-/// An error from the application's resolver or signer.
-pub type Error = Box<dyn std::error::Error + Send + Sync>;
+/// What the application's [`DidResolver`] or [`ProofSigner`] fails with.
+pub type ResolverError = Box<dyn std::error::Error + Send + Sync>;
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -37,20 +37,34 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait DidResolver: Send + Sync + 'static {
     /// The key `did_url` names, or `None` when this resolver does not know
     /// it.
-    fn resolve<'a>(&'a self, did_url: &'a str) -> BoxFuture<'a, Result<Option<PublicKey>, Error>>;
+    fn resolve<'a>(
+        &'a self,
+        did_url: &'a str,
+    ) -> BoxFuture<'a, Result<Option<PublicKey>, ResolverError>>;
 }
 
 /// Why a portable document is not authentic.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PortableError {
     /// Its `id` is not an `ap` URI, or it has none.
     NotPortable,
     /// It has no usable integrity proof.
     NoProof,
     /// The proof's verification method is not under the DID it has to be.
-    ForeignMethod { method: String, did: String },
+    ForeignMethod {
+        /// The verification method the proof names.
+        method: String,
+        /// The DID it has to be under.
+        did: String,
+    },
     /// The verification method did not resolve to a key.
-    Unresolved { method: String, why: String },
+    Unresolved {
+        /// The verification method.
+        method: String,
+        /// Why it did not resolve.
+        why: String,
+    },
     /// The proof does not verify.
     Invalid(String),
     /// It is an actor and lists no gateway.
@@ -311,7 +325,7 @@ pub trait ProofSigner: Send + Sync + 'static {
     fn verification_method(&self) -> &str;
 
     /// `document` with an integrity proof attached.
-    fn prove<'a>(&'a self, document: &'a Value) -> BoxFuture<'a, Result<Value, Error>>;
+    fn prove<'a>(&'a self, document: &'a Value) -> BoxFuture<'a, Result<Value, ResolverError>>;
 }
 
 impl<S: ProofSigner + ?Sized> ProofSigner for Arc<S> {
@@ -319,7 +333,7 @@ impl<S: ProofSigner + ?Sized> ProofSigner for Arc<S> {
         (**self).verification_method()
     }
 
-    fn prove<'a>(&'a self, document: &'a Value) -> BoxFuture<'a, Result<Value, Error>> {
+    fn prove<'a>(&'a self, document: &'a Value) -> BoxFuture<'a, Result<Value, ResolverError>> {
         (**self).prove(document)
     }
 }
@@ -362,7 +376,7 @@ impl Ed25519Signer {
     /// # Errors
     ///
     /// When `pem` is not one.
-    pub fn from_pem(pem: &str) -> Result<Self, Error> {
+    pub fn from_pem(pem: &str) -> Result<Self, ResolverError> {
         let (seed, _) = integrity::parse_ed25519_key(pem).map_err(|error| error.to_string())?;
         Ok(Self::new(seed))
     }
@@ -379,7 +393,7 @@ impl ProofSigner for Ed25519Signer {
         &self.method
     }
 
-    fn prove<'a>(&'a self, document: &'a Value) -> BoxFuture<'a, Result<Value, Error>> {
+    fn prove<'a>(&'a self, document: &'a Value) -> BoxFuture<'a, Result<Value, ResolverError>> {
         Box::pin(async move {
             integrity::sign_object_integrity_proof(
                 document,
@@ -529,7 +543,7 @@ mod tests {
             fn resolve<'a>(
                 &'a self,
                 did_url: &'a str,
-            ) -> BoxFuture<'a, Result<Option<PublicKey>, Error>> {
+            ) -> BoxFuture<'a, Result<Option<PublicKey>, ResolverError>> {
                 let key = (did_url == "did:web:a.example#key")
                     .then(|| PublicKey::Ed25519(Box::new(self.0.0)));
                 Box::pin(async move { Ok(key) })

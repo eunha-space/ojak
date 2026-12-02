@@ -24,6 +24,7 @@ const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
 pub struct Values(BTreeMap<String, String>);
 
 impl Values {
+    /// No values.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -35,10 +36,12 @@ impl Values {
         self.0.get(name).map(String::as_str)
     }
 
+    /// Set the value of `name`, replacing any it had.
     pub fn insert(&mut self, name: impl Into<String>, value: impl Into<String>) {
         self.0.insert(name.into(), value.into());
     }
 
+    /// Every name and its value, in the order of their names.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
     }
@@ -78,7 +81,7 @@ impl<K: Into<String>, V: Into<String>> FromIterator<(K, V)> for Values {
 
 /// Why a template is not one.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TemplateError(pub String);
+pub struct TemplateError(String);
 
 impl fmt::Display for TemplateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

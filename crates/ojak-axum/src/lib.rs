@@ -16,6 +16,8 @@
 //! an application with several tenants gives Ojak the one a request is for;
 //! `None` sends the request to the application untouched.
 
+#![warn(missing_docs)]
+
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};

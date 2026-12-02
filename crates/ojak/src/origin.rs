@@ -25,8 +25,11 @@ pub enum Origin {
     /// the effective one, so `https://A.example` and `https://a.example:443`
     /// are one origin.
     Web {
+        /// `http` or `https`.
         scheme: String,
+        /// The host, lower-cased.
         host: String,
+        /// The port, the scheme's default when the identifier gives none.
         port: u16,
     },
     /// A DID, the authority of a portable object.

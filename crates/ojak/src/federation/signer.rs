@@ -59,7 +59,9 @@ impl<D> SignedFetch<D> {
 /// that published it.
 #[derive(Clone, Debug)]
 pub struct KnownKey {
+    /// The public key, PEM-encoded.
     pub pem: String,
+    /// The actor that published it.
     pub actor: Url,
 }
 
@@ -79,6 +81,9 @@ impl Published {
                 "ed25519": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
                 "actor": self.actor.as_str(),
             }),
+            // A key of a kind this version does not cache reads back as
+            // nothing, and is fetched again.
+            _ => Value::Null,
         }
     }
 
@@ -103,6 +108,7 @@ impl Published {
 
 /// How a GET was signed, as [`Context::signing`] tells it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Signing {
     /// Not signed.
     Unsigned,
@@ -433,7 +439,7 @@ pub(super) async fn verify_linked_data<D: Clone + Send + Sync + 'static>(
     .map_err(|error| error.to_string())?;
     let signer = find_key(context, settings, signed.creator(), |key| match key {
         PublishedKey::RsaPem(pem) => signed.verify(pem).is_ok(),
-        PublishedKey::Ed25519(_) => false,
+        _ => false,
     })
     .await?;
     if signer.as_str() != actor {

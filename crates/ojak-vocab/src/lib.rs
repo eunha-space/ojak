@@ -1,10 +1,17 @@
 //! The Activity Vocabulary, for Ojak.
 #![no_std]
+#![warn(missing_docs)]
 //!
 //! Every ActivityStreams type and the extensions the fediverse uses, from
 //! Fedify's vocabulary schemas and Ojak's own additions to them (see
-//! `schemas/` and `extensions/`), generated into [`generated`] and exported
-//! here: `ojak_vocab::Note`, `ojak_vocab::Follow`, `ojak_vocab::AnyObject`.
+//! `schemas/` and `extensions/`), generated and exported here: [`Note`],
+//! [`Follow`], [`AnyObject`].
+//!
+//! Where a property may take several types, its value is an enum of them,
+//! such as [`AnyObject`] or [`LinkOrObject`], with an `Iri` variant for a
+//! reference and an `Other` variant for anything no schema describes. These
+//! enums are `#[non_exhaustive]`: the vocabulary grows, and a type it gains
+//! is a new variant.
 //!
 //! A document is read by what it means: [`read`] normalises it over the
 //! contexts Ojak ships and reads it into a type, and [`read_reporting`] says
@@ -20,6 +27,7 @@ use alloc::boxed::Box;
 use iri_string::types::IriString;
 use serde::{Deserialize, Serialize};
 
+#[doc(hidden)]
 pub mod generated;
 pub mod json;
 pub mod loss;
@@ -54,16 +62,20 @@ pub type Iri = IriString;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Reference<T> {
+    /// The object's IRI, which names it without saying what it is.
     Id(Iri),
+    /// The object itself.
     Object(Box<T>),
 }
 
 impl<T> Reference<T> {
+    /// A reference by IRI.
     #[must_use]
     pub fn id(id: Iri) -> Self {
         Self::Id(id)
     }
 
+    /// The object itself, boxed.
     #[must_use]
     pub fn object(object: T) -> Self {
         Self::Object(Box::new(object))

@@ -143,7 +143,7 @@ struct Broken;
 
 impl KvStore for Broken {
     async fn get(&self, _: &[&str]) -> Result<Option<serde_json::Value>, KvError> {
-        Err(KvError("down".into()))
+        Err(KvError::new("down"))
     }
     async fn set(
         &self,
@@ -151,7 +151,7 @@ impl KvStore for Broken {
         _: serde_json::Value,
         _: Option<Duration>,
     ) -> Result<(), KvError> {
-        Err(KvError("down".into()))
+        Err(KvError::new("down"))
     }
     async fn insert(
         &self,
@@ -159,10 +159,10 @@ impl KvStore for Broken {
         _: serde_json::Value,
         _: Option<Duration>,
     ) -> Result<bool, KvError> {
-        Err(KvError("down".into()))
+        Err(KvError::new("down"))
     }
     async fn delete(&self, _: &[&str]) -> Result<(), KvError> {
-        Err(KvError("down".into()))
+        Err(KvError::new("down"))
     }
 }
 

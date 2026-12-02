@@ -1,8 +1,15 @@
 [package]
 name = "ojak-jsonld"
+description = "JSON-LD expansion, compaction and canonical RDF over bundled contexts, for ActivityPub, without std"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["json-ld", "activitypub", "rdf", "fediverse"]
+categories = ["encoding", "no-std", "parser-implementations"]
 
 [dependencies]
 iri-string.workspace = true

@@ -36,6 +36,7 @@ pub const QUEUE: &str = "inbox";
 
 /// An activity, as a listener receives it.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Received<T> {
     /// The activity, read into the listener's type.
     pub activity: T,
@@ -73,6 +74,7 @@ pub struct Received<T> {
 /// receiver of the copy cannot check the HTTP signature it arrived with, only
 /// what the activity carries in itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum VouchedBy {
     /// The HTTP signature of its actor itself.
     Signature,
@@ -134,7 +136,9 @@ pub(super) type ForwardFn<D> =
 /// actor lists, this one included.
 #[derive(Clone, Debug)]
 pub struct GatewayInbox {
+    /// The local actor who receives what arrives.
     pub recipient: ActorRef,
+    /// Every gateway the actor lists, this one included.
     pub gateways: Vec<Url>,
 }
 
@@ -143,12 +147,15 @@ pub struct GatewayInbox {
 /// signature on the forward is this server's.
 #[derive(Clone, Debug)]
 pub struct Forward {
+    /// The activity, as it arrived.
     pub activity: Value,
+    /// Where to send it.
     pub to: ForwardTo,
 }
 
 /// Where an activity is forwarded.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum ForwardTo {
     /// A portable actor's other gateways, as FEP-ef61 asks of the gateway it
     /// arrived at, this one left out: sent with `Deliverer::send_portable`.
@@ -164,7 +171,9 @@ pub enum ForwardTo {
 /// A collection of this server's, as the application registered it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CollectionRef {
+    /// The kind of collection.
     pub kind: CollectionKind,
+    /// The identifier of what it belongs to.
     pub identifier: String,
 }
 
@@ -509,21 +518,32 @@ fn accepted() -> http::Response<Vec<u8>> {
 
 /// The result of an inbox POST, before any queued listener runs.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct InboxReport {
+    /// The local actor whose inbox it was, or `None` for the shared inbox.
     pub recipient: Option<ActorRef>,
+    /// The status the inbox answered with.
     pub status: StatusCode,
     /// How the sender was authenticated, when authentication succeeded.
     pub vouched_by: Option<VouchedBy>,
+    /// What the inbox did with it.
     pub disposition: InboxDisposition,
 }
 
 /// What the inbox did with the delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InboxDisposition {
+    /// Refused, with a status other than success.
     Rejected,
+    /// Accepted, and then set aside: nothing listens for it, or it is not
+    /// for this server.
     Dropped,
+    /// Accepted, but already received once.
     Duplicate,
+    /// Accepted, and queued for its listener.
     Queued,
+    /// Accepted, and its listener has run.
     Handled,
 }
 
@@ -1135,6 +1155,7 @@ pub struct InboxWorkerConfig {
     pub lease: Duration,
     /// Listeners running at once.
     pub concurrency: usize,
+    /// When to try a listener that failed again.
     pub retry: RetryPolicy,
     /// The longest the worker sleeps with nothing due.
     pub idle_poll: Duration,
@@ -1173,6 +1194,7 @@ impl<D: Clone + Send + Sync + 'static> InboxWorker<D> {
         }
     }
 
+    /// The worker, configured by `config` rather than the defaults.
     #[must_use]
     pub fn with_config(mut self, config: InboxWorkerConfig) -> Self {
         self.config = config;

@@ -39,7 +39,7 @@ impl PostgresKvStore {
     pub fn with_table(pool: PgPool, table: &str) -> Result<Self, KvError> {
         Ok(Self {
             pool,
-            table: table_name(table).map_err(KvError)?,
+            table: table_name(table).map_err(KvError::new)?,
         })
     }
 
@@ -98,15 +98,15 @@ impl PostgresKvStore {
 }
 
 fn error(error: sqlx::Error) -> KvError {
-    KvError(error.to_string())
+    KvError::from_source(error)
 }
 
 fn encode_key(key: &[&str]) -> Result<String, KvError> {
-    serde_json::to_string(key).map_err(|error| KvError(error.to_string()))
+    serde_json::to_string(key).map_err(KvError::from_source)
 }
 
 fn encode_value(value: &Value) -> Result<String, KvError> {
-    serde_json::to_string(value).map_err(|error| KvError(error.to_string()))
+    serde_json::to_string(value).map_err(KvError::from_source)
 }
 
 fn seconds(ttl: Option<Duration>) -> Option<f64> {
@@ -128,7 +128,7 @@ impl KvStore for PostgresKvStore {
         .await
         .map_err(error)?;
         value
-            .map(|value| serde_json::from_str(&value).map_err(|error| KvError(error.to_string())))
+            .map(|value| serde_json::from_str(&value).map_err(KvError::from_source))
             .transpose()
     }
 

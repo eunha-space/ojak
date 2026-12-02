@@ -12,6 +12,7 @@ use sha2::{Digest as _, Sha256};
 
 /// Headers produced by [`sign_request`] that must be attached to the outgoing request.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SignedHeaders {
     /// Value for the `Signature` header.
     pub signature: String,
@@ -160,6 +161,7 @@ pub fn sign_request_with_key(
 
 /// Headers produced by [`sign_get`] for an authorized-fetch GET request.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SignedGet {
     /// Value for the `Signature` header.
     pub signature: String,

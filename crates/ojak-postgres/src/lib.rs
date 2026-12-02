@@ -7,8 +7,14 @@
 //! application's to choose and an application building with this crate
 //! should not need a database for it.
 
+#![warn(missing_docs)]
+
 mod kv;
 mod queue;
+
+/// The `sqlx` this crate is built on, whose [`PgPool`](sqlx::PgPool) its
+/// backends take, so that an application can name the same version.
+pub use sqlx;
 
 pub use kv::PostgresKvStore;
 pub use queue::PostgresQueue;

@@ -1,8 +1,9 @@
 //! Reading and writing the generated vocabulary types.
 //!
-//! The types in [`crate::generated`] are read from a normalised document, the
-//! form [`crate::read`] produces, and written in the same spelling. Their
-//! field-by-field code is generated; what it calls is here, written by hand.
+//! The vocabulary types are read from a normalised document, the form
+//! [`crate::read`] produces, and written in the same spelling, through
+//! [`FromJson`] and [`ToJson`]. Their field-by-field code is generated; what
+//! it calls is here, written by hand, and private to the crate.
 //!
 //! Reading is tolerant of values and strict about types. A property whose
 //! value is not the shape its range allows is read as absent, because peers
@@ -127,13 +128,21 @@ impl Text {
     }
 }
 
-/// A Data Integrity proof's purpose.
+/// A Data Integrity proof's purpose: the verification relationship its key
+/// must have with the controller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ProofPurpose {
+    /// `assertionMethod`: the proof asserts a claim, as an object's signature
+    /// does.
     AssertionMethod,
+    /// `authentication`: the proof authenticates its controller.
     Authentication,
+    /// `capabilityInvocation`: the proof invokes a capability.
     CapabilityInvocation,
+    /// `capabilityDelegation`: the proof delegates a capability.
     CapabilityDelegation,
+    /// `keyAgreement`: the key is for agreeing on keys, as in encryption.
     KeyAgreement,
 }
 
@@ -173,12 +182,19 @@ impl ToJson for ProofPurpose {
 
 /// A unit of length, as `Place.units` gives one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Units {
+    /// `cm`.
     Centimetres,
+    /// `feet`.
     Feet,
+    /// `inches`.
     Inches,
+    /// `km`.
     Kilometres,
+    /// `m`.
     Metres,
+    /// `miles`.
     Miles,
 }
 
@@ -399,7 +415,7 @@ impl<T: ToJson> ToJson for Reference<T> {
 /// # Errors
 ///
 /// When it is not one.
-pub fn object(value: &Value) -> Result<&Map<String, Value>, JsonError> {
+pub(crate) fn object(value: &Value) -> Result<&Map<String, Value>, JsonError> {
     value
         .as_object()
         .ok_or_else(|| JsonError::new("expected an object"))
@@ -407,7 +423,7 @@ pub fn object(value: &Value) -> Result<&Map<String, Value>, JsonError> {
 
 /// Whether `object`'s `type` is `expected`, alone or among several.
 #[must_use]
-pub fn has_type(object: &Map<String, Value>, expected: &str) -> bool {
+pub(crate) fn has_type(object: &Map<String, Value>, expected: &str) -> bool {
     match object.get("type") {
         Some(Value::String(name)) => name == expected,
         Some(Value::Array(names)) => names.iter().any(|name| name.as_str() == Some(expected)),
@@ -420,7 +436,7 @@ pub fn has_type(object: &Map<String, Value>, expected: &str) -> bool {
 /// # Errors
 ///
 /// When it is absent or another type.
-pub fn expect_type(object: &Map<String, Value>, expected: &str) -> Result<(), JsonError> {
+pub(crate) fn expect_type(object: &Map<String, Value>, expected: &str) -> Result<(), JsonError> {
     if has_type(object, expected) {
         Ok(())
     } else {
@@ -435,7 +451,7 @@ pub fn expect_type(object: &Map<String, Value>, expected: &str) -> Result<(), Js
 
 /// `object`'s `id`.
 #[must_use]
-pub fn id(object: &Map<String, Value>) -> Option<Iri> {
+pub(crate) fn id(object: &Map<String, Value>) -> Option<Iri> {
     object.get("id").and_then(|id| Iri::from_json(id).ok())
 }
 
@@ -447,13 +463,13 @@ fn first_present<'a>(object: &'a Map<String, Value>, keys: &[&str]) -> Option<&'
 /// A property holding at most one value: the first of `keys` present, and
 /// the first of its values that reads.
 #[must_use]
-pub fn one<T: FromJson>(object: &Map<String, Value>, keys: &[&str]) -> Option<T> {
+pub(crate) fn one<T: FromJson>(object: &Map<String, Value>, keys: &[&str]) -> Option<T> {
     one_with(object, keys, T::from_json)
 }
 
 /// [`one`], reading each value with `read`.
 #[must_use]
-pub fn one_with<T>(
+pub(crate) fn one_with<T>(
     object: &Map<String, Value>,
     keys: &[&str],
     read: fn(&Value) -> Result<T, JsonError>,
@@ -465,8 +481,12 @@ pub fn one_with<T>(
 }
 
 /// [`one`], with each value adjusted by `map` before it is read.
+///
+/// The generator writes this for a functional property with a hook, and no
+/// such property has one now.
+#[allow(dead_code)]
 #[must_use]
-pub fn one_mapped<T: FromJson>(
+pub(crate) fn one_mapped<T: FromJson>(
     object: &Map<String, Value>,
     keys: &[&str],
     map: fn(&Value) -> Value,
@@ -482,13 +502,13 @@ pub fn one_mapped<T: FromJson>(
 /// A property that may hold several values: the first of `keys` present, and
 /// every one of its values that reads.
 #[must_use]
-pub fn many<T: FromJson>(object: &Map<String, Value>, keys: &[&str]) -> Vec<T> {
+pub(crate) fn many<T: FromJson>(object: &Map<String, Value>, keys: &[&str]) -> Vec<T> {
     many_with(object, keys, T::from_json)
 }
 
 /// [`many`], reading each value with `read`.
 #[must_use]
-pub fn many_with<T>(
+pub(crate) fn many_with<T>(
     object: &Map<String, Value>,
     keys: &[&str],
     read: fn(&Value) -> Result<T, JsonError>,
@@ -506,7 +526,7 @@ pub fn many_with<T>(
 /// # Errors
 ///
 /// When the value is neither an IRI nor an object `read` accepts.
-pub fn reference_with<T>(
+pub(crate) fn reference_with<T>(
     value: &Value,
     read: fn(&Value) -> Result<T, JsonError>,
 ) -> Result<Reference<T>, JsonError> {
@@ -520,7 +540,7 @@ pub fn reference_with<T>(
 }
 
 /// Write a reference, or an object with `write`.
-pub fn write_reference<T>(reference: &Reference<T>, write: fn(&T) -> Value) -> Value {
+pub(crate) fn write_reference<T>(reference: &Reference<T>, write: fn(&T) -> Value) -> Value {
     match reference {
         Reference::Id(id) => id.to_json(),
         Reference::Object(object) => write(object),
@@ -530,7 +550,7 @@ pub fn write_reference<T>(reference: &Reference<T>, write: fn(&T) -> Value) -> V
 /// `value` without its `type`, for a property whose values are sent without
 /// one.
 #[must_use]
-pub fn without_type(mut value: Value) -> Value {
+pub(crate) fn without_type(mut value: Value) -> Value {
     if let Value::Object(object) = &mut value {
         object.remove("type");
     }
@@ -539,7 +559,7 @@ pub fn without_type(mut value: Value) -> Value {
 
 /// [`many`], with each value adjusted by `map` before it is read.
 #[must_use]
-pub fn many_mapped<T: FromJson>(
+pub(crate) fn many_mapped<T: FromJson>(
     object: &Map<String, Value>,
     keys: &[&str],
     map: fn(&Value) -> Value,
@@ -557,7 +577,7 @@ pub fn many_mapped<T: FromJson>(
 /// A text property, under `key` in either of its spellings: merged, as a
 /// normalised document has it, or split into `key` and `{key}Map`.
 #[must_use]
-pub fn text(object: &Map<String, Value>, key: &str) -> Text {
+pub(crate) fn text(object: &Map<String, Value>, key: &str) -> Text {
     let mut text = Text::default();
     if let Some(value) = object.get(key) {
         text.collect(value);
@@ -576,7 +596,7 @@ pub fn text(object: &Map<String, Value>, key: &str) -> Text {
 
 /// Start writing an object.
 #[must_use]
-pub fn new_object(type_term: Option<&str>, id: Option<&Iri>) -> Map<String, Value> {
+pub(crate) fn new_object(type_term: Option<&str>, id: Option<&Iri>) -> Map<String, Value> {
     let mut object = Map::new();
     if let Some(id) = id {
         object.insert("id".to_owned(), id.to_json());
@@ -588,12 +608,16 @@ pub fn new_object(type_term: Option<&str>, id: Option<&Iri>) -> Map<String, Valu
 }
 
 /// Write a property holding at most one value under each of `keys`.
-pub fn put_one<T: ToJson>(object: &mut Map<String, Value>, keys: &[&str], value: Option<&T>) {
+pub(crate) fn put_one<T: ToJson>(
+    object: &mut Map<String, Value>,
+    keys: &[&str],
+    value: Option<&T>,
+) {
     put_one_with(object, keys, value, T::to_json);
 }
 
 /// [`put_one`], writing the value with `write`.
-pub fn put_one_with<T>(
+pub(crate) fn put_one_with<T>(
     object: &mut Map<String, Value>,
     keys: &[&str],
     value: Option<&T>,
@@ -609,12 +633,12 @@ pub fn put_one_with<T>(
 
 /// Write a property that may hold several values under each of `keys`: one
 /// value without an array, several with one, none not at all.
-pub fn put_many<T: ToJson>(object: &mut Map<String, Value>, keys: &[&str], values: &[T]) {
+pub(crate) fn put_many<T: ToJson>(object: &mut Map<String, Value>, keys: &[&str], values: &[T]) {
     put_many_with(object, keys, values, T::to_json);
 }
 
 /// [`put_many`], writing each value with `write`.
-pub fn put_many_with<T>(
+pub(crate) fn put_many_with<T>(
     object: &mut Map<String, Value>,
     keys: &[&str],
     values: &[T],
@@ -632,7 +656,7 @@ pub fn put_many_with<T>(
 
 /// Write a text property as `key` and `{key}Map`, which is how peers that do
 /// not process JSON-LD expect to find it.
-pub fn put_text(object: &mut Map<String, Value>, key: &str, text: &Text) {
+pub(crate) fn put_text(object: &mut Map<String, Value>, key: &str, text: &Text) {
     if let Some(value) = &text.value {
         object.insert(key.to_owned(), Value::String(value.clone()));
     }
@@ -651,7 +675,7 @@ pub fn put_text(object: &mut Map<String, Value>, key: &str, text: &Text) {
 /// Misskey and others send `icon` and `image` that way. Anything else is
 /// passed through unchanged.
 #[must_use]
-pub fn link_to_image(value: &Value) -> Value {
+pub(crate) fn link_to_image(value: &Value) -> Value {
     let Value::Object(object) = value else {
         return value.clone();
     };

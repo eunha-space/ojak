@@ -25,9 +25,15 @@
 //! [`RedisBreakers`], under the same kind of prefix, so that every process
 //! delivering for an application counts the same failures.
 
+#![warn(missing_docs)]
+
 mod breakers;
 
 pub use breakers::{ProbeRelease, RedisBreakers};
+
+/// The `redis` this crate is built on, whose connections its backends take,
+/// so that an application can name the same version.
+pub use redis;
 
 use ojak::kv::{KvError, KvStore};
 use redis::aio::ConnectionLike;
@@ -80,11 +86,11 @@ impl<C> RedisKvStore<C> {
 }
 
 fn error(error: redis::RedisError) -> KvError {
-    KvError(error.to_string())
+    KvError::from_source(error)
 }
 
 fn encode(value: &Value) -> Result<String, KvError> {
-    serde_json::to_string(value).map_err(|error| KvError(error.to_string()))
+    serde_json::to_string(value).map_err(KvError::from_source)
 }
 
 /// A TTL in Redis's milliseconds, at least one: `PX 0` is an error, and an
@@ -117,7 +123,7 @@ where
             .query_async(&mut connection)
             .await
             .map_err(error)?;
-        text.map(|text| serde_json::from_str(&text).map_err(|error| KvError(error.to_string())))
+        text.map(|text| serde_json::from_str(&text).map_err(KvError::from_source))
             .transpose()
     }
 

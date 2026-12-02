@@ -97,8 +97,8 @@ pub fn redact_blind_recipients(activity: &mut Value) -> Result<(), QueueError> {
                 .any(|name| map.contains_key(*name))
                     && has_blind_recipients(value)
                 {
-                    return Err(QueueError(
-                        "remove blind recipients before signing the activity".into(),
+                    return Err(QueueError::new(
+                        "remove blind recipients before signing the activity",
                     ));
                 }
                 map.iter()
@@ -180,12 +180,16 @@ impl SenderKeys for std::collections::BTreeMap<String, SenderKey> {
 
 /// A delivery that will not be tried again.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct DeliveryFailure {
+    /// The inbox; a portable one's `ap` URI, percent-encoded.
     pub inbox: Url,
+    /// The name it was sent as, by which [`SenderKeys`] found its key.
     pub sender: String,
     /// The status the inbox last answered with, if it answered. A 410 says
     /// the inbox, or its whole server, is gone for good.
     pub status: Option<u16>,
+    /// Why the last attempt failed, or why it was given up on, for the log.
     pub error: String,
     /// The tag of the batch it was sent in, if any.
     pub tag: Option<String>,
@@ -199,12 +203,15 @@ pub struct DeliveryFailure {
 pub struct DeliveryAttempt {
     /// The inbox; a portable one's `ap` URI, percent-encoded.
     pub inbox: Url,
+    /// The name it was sent as, by which [`SenderKeys`] found its key.
     pub sender: String,
+    /// How it came out.
     pub outcome: AttemptOutcome,
 }
 
 /// How an attempt came out.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AttemptOutcome {
     /// The inbox accepted it.
     Delivered,
@@ -217,6 +224,7 @@ pub enum AttemptOutcome {
         /// Whether the answer will not change, by
         /// [`DelivererConfig::permanent`].
         permanent: bool,
+        /// What went wrong, for the log.
         error: String,
     },
     /// It was not sent, because the circuit breaker for its destination is
@@ -261,6 +269,7 @@ pub struct CircuitBreaker {
 
 /// What a circuit breaker is kept for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum BreakerScope {
     /// Each host: a server that is down fails every inbox on it.
     Host,
@@ -282,6 +291,7 @@ impl Default for CircuitBreaker {
 
 /// Whether a delivery may be sent, as a [`BreakerStore`] answers.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Admission {
     /// The breaker is closed: send it.
     Pass,
@@ -471,22 +481,30 @@ impl BreakerStore for MemoryBreakers {
 /// A delivery that is done with, other than by running out of retries or
 /// its batch's deadline: what [`Deliverer::on_settled`] is told.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Settled {
+    /// The inbox; a portable one's `ap` URI, percent-encoded.
     pub inbox: Url,
+    /// The name it was sent as, by which [`SenderKeys`] found its key.
     pub sender: String,
     /// The tag of the batch it was sent in, if any.
     pub tag: Option<String>,
+    /// How it settled.
     pub outcome: SettledOutcome,
 }
 
 /// How a delivery settled.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum SettledOutcome {
     /// The inbox accepted it.
     Delivered,
     /// The inbox answered with a status that will not change, by
     /// [`DelivererConfig::permanent`].
-    Refused { status: Option<u16> },
+    Refused {
+        /// The status the inbox answered with, if it answered.
+        status: Option<u16>,
+    },
     /// The application's [`Deliverer::skip_if`] dropped it unsent.
     Skipped,
 }
@@ -496,6 +514,8 @@ pub enum SettledOutcome {
 pub struct DelivererConfig {
     /// The queue deliveries wait in, within the backend.
     pub queue: String,
+    /// How many attempts a delivery gets, and how long it waits after each
+    /// failure: [`RetryPolicy::default`] unless given.
     pub retry: RetryPolicy,
     /// How many deliveries one claim takes.
     pub batch: usize,
@@ -580,7 +600,9 @@ impl Default for DelivererConfig {
 /// in the order its actor lists them.
 #[derive(Clone, Debug)]
 pub struct PortableInbox {
+    /// The inbox's `ap` URI.
     pub inbox: ApUri,
+    /// The gateways to deliver it through, tried in this order.
     pub gateways: Vec<Url>,
 }
 
@@ -744,6 +766,9 @@ pub struct Deliverer<Q, K> {
 }
 
 impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
+    /// A deliverer that queues in `queue`, signs with the keys `keys` gives,
+    /// and sends with `client`, as `config` says. It keeps circuit breaker
+    /// state in memory and has no handlers until they are given.
     pub fn new(queue: Q, keys: K, client: Client, config: DelivererConfig) -> Self {
         Self {
             queue,

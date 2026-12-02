@@ -4,6 +4,12 @@ description = "HTTP signatures and object integrity proofs for ActivityPub, with
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["activitypub", "http-signatures", "fediverse", "did", "rfc9421"]
+categories = ["cryptography", "network-programming"]
 
 [dependencies]
 base64.workspace = true

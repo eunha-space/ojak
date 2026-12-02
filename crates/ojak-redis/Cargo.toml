@@ -4,14 +4,20 @@ description = "A Redis key-value backend for ojak"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["activitypub", "fediverse", "redis"]
+categories = ["database", "network-programming"]
 
 [dependencies]
-ojak = { path = "../ojak" }
+ojak.workspace = true
 redis = { version = "1.7", default-features = false, features = ["aio", "tokio-comp"] }
 serde_json.workspace = true
 
 [dev-dependencies]
-ojak = { path = "../ojak", features = ["testing"] }
+ojak = { workspace = true, features = ["testing"] }
 redis = { version = "1.7", default-features = false, features = ["aio", "tokio-comp", "connection-manager"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 

@@ -15,7 +15,6 @@
 //! stopped is handed out again when the lease lapses, not lost.
 
 use serde_json::Value;
-use std::fmt;
 use std::future::Future;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -33,17 +32,12 @@ pub struct Job {
     pub attempts: u32,
 }
 
-/// A failure in the queue backend itself.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct QueueError(pub String);
+use crate::backend_error::{Repr, backend_error};
 
-impl fmt::Display for QueueError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
+backend_error! {
+    /// A failure in the queue backend itself.
+    QueueError
 }
-
-impl std::error::Error for QueueError {}
 
 /// A queue backend.
 ///
@@ -106,15 +100,22 @@ pub trait Queue: Send + Sync + 'static {
 pub struct RetryPolicy {
     /// Attempts in all, the first included.
     pub max_attempts: u32,
+    /// How long to wait after each failure.
     pub backoff: Backoff,
 }
 
 /// How long to wait before trying a failed job again.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum Backoff {
     /// `initial` after the first failure, doubling after each one after
     /// it, and never more than `max`.
-    Exponential { initial: Duration, max: Duration },
+    Exponential {
+        /// The wait after the first failure.
+        initial: Duration,
+        /// The longest wait.
+        max: Duration,
+    },
     /// What the function says, given how many attempts have failed, one
     /// for the first: for a schedule of the application's own, such as
     /// another server's it is to behave as.
@@ -197,14 +198,20 @@ enum MemoryStatus {
 
 /// A job's state in a [`MemoryQueue`], for tests to inspect.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MemoryRecord {
+    /// The job, with its attempts so far.
     pub job: Job,
+    /// Whether it was completed.
     pub complete: bool,
+    /// Whether it failed for good.
     pub failed: bool,
+    /// What its last failure said, if it failed.
     pub last_error: Option<String>,
 }
 
 impl MemoryQueue {
+    /// An empty queue.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -239,7 +246,7 @@ impl MemoryQueue {
             .entries
             .iter_mut()
             .find(|entry| entry.job.id == id)
-            .ok_or_else(|| QueueError(format!("no job {id}")))?;
+            .ok_or_else(|| QueueError::new(format!("no job {id}")))?;
         change(entry);
         Ok(())
     }
