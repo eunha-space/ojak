@@ -2,8 +2,9 @@
 # by Mastodon's own code path, so that ojak is held to what Mastodon makes.
 #
 # That path is the json-ld, json-ld-preloaded and rdf-normalize gems at the
-# versions Mastodon 4.7.1 locks (3.3.2, 3.3.2, 0.7.0, with rdf 3.3.4), the
-# preloaded contexts in Mastodon's config/initializers/json_ld_*.rb, and the
+# versions Mastodon 5.0.0 locks (3.3.2, 3.3.2, 0.7.0, with rdf 3.3.4), the
+# preloaded contexts in Mastodon's config/initializers/json_ld_*.rb, its
+# lib/json-ld/safe_rdf.rb, and the
 # logic of `ActivityPub::LinkedDataSignature#sign!` and `#verify_actor!`. No
 # context is fetched: a document naming one Mastodon would fetch fails.
 #
@@ -19,6 +20,8 @@ require 'base64'
 %w(json_ld_security json_ld_identity json_ld_cid json_ld_webfinger).each do |f|
   load File.join(ENV.fetch('MASTODON'), 'config/initializers', "#{f}.rb")
 end
+# Mastodon 5.0's `safe: true`, which refuses a statement RDF cannot hold.
+load File.join(ENV.fetch('MASTODON'), 'lib/json-ld/safe_rdf.rb')
 
 LOADER = lambda do |url, _opts = {}, &_blk|
   raise JSON::LD::JsonLdError::LoadingDocumentFailed, "not preloaded: #{url}"
@@ -26,7 +29,7 @@ end
 CONTEXT = 'https://w3id.org/identity/v1'
 
 def canonicalize(json)
-  graph = RDF::Graph.new << JSON::LD::API.toRdf(json, documentLoader: LOADER)
+  graph = RDF::Graph.new << JSON::LD::API.toRdf(json, documentLoader: LOADER, safe: true)
   graph.dump(:normalize)
 end
 

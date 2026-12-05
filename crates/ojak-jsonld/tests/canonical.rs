@@ -27,12 +27,72 @@ fn canonical_forms_match_ruby() {
         let document: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let expected = std::fs::read_to_string(path.with_extension("nq")).unwrap();
-        let canonical = rdf::canonize(&registry, &document)
+        // The gems' output, which drops a statement RDF cannot hold:
+        // `canonize` refuses those (see below), so the comparison goes
+        // through the lenient `to_rdf`.
+        let canonical = rdf::expand_for_rdf(&registry, &document, ojak_jsonld::Limits::default())
+            .and_then(|expanded| rdf::to_rdf(&expanded))
+            .and_then(|quads| rdf::canonicalize(&quads))
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         assert_eq!(canonical, expected, "{}", path.display());
+        let strict = rdf::canonize(&registry, &document);
+        // `wordpress_person`'s avatar URL, `…?s=120&#038;d=mm`, has two
+        // `#`s, and `escapes` has a `bad_tag` language: the gems drop both
+        // statements, and Mastodon 5.0's `safe: true` refuses them.
+        if matches!(
+            path.file_stem().and_then(|stem| stem.to_str()),
+            Some("wordpress_person" | "escapes")
+        ) {
+            assert!(
+                matches!(strict, Err(ojak_jsonld::Error::InvalidStatement(_))),
+                "{}: {strict:?}",
+                path.display()
+            );
+        } else {
+            assert_eq!(
+                strict.as_deref(),
+                Ok(expected.as_str()),
+                "{}",
+                path.display()
+            );
+        }
         checked += 1;
     }
     assert!(checked >= 10, "only {checked} documents");
+}
+
+/// What Mastodon 5.0's `canonicalize` refuses (`safe: true`), rather than
+/// leaving out of what a signature covers: GHSA-5j82-r5fw-73xp.
+#[test]
+fn statements_rdf_cannot_hold_are_refused() {
+    let registry = Registry::bundled();
+    let context = "https://www.w3.org/ns/activitystreams";
+    let refused = [
+        // A relative IRI as an object.
+        serde_json::json!({"@context": context, "id": "https://a.example/1", "inReplyTo": "notes/2"}),
+        // A blank node as a predicate.
+        serde_json::json!({"@context": [context, {"secret": "_:secret"}], "id": "https://a.example/1", "secret": "hi"}),
+        // A malformed language tag.
+        serde_json::json!({"@context": context, "id": "https://a.example/1", "content": {"@value": "hi", "@language": "en_GB"}}),
+        // A datatype that is not an IRI.
+        serde_json::json!({"@context": context, "id": "https://a.example/1", "content": {"@value": "hi", "@type": "html"}}),
+    ];
+    for document in refused {
+        let expanded =
+            rdf::expand_for_rdf(&registry, &document, ojak_jsonld::Limits::default()).unwrap();
+        rdf::to_rdf(&expanded).unwrap();
+        assert!(
+            matches!(
+                rdf::canonize(&registry, &document),
+                Err(ojak_jsonld::Error::InvalidStatement(_))
+            ),
+            "{document}"
+        );
+    }
+    // A node with a relative `@id` and nothing said of it makes no
+    // statement, and is no error, as the gem yields nothing to refuse.
+    let quiet = serde_json::json!({"@context": context, "id": "notes/1"});
+    assert_eq!(rdf::canonize(&registry, &quiet).as_deref(), Ok(""));
 }
 
 #[test]

@@ -12,7 +12,7 @@
 //! Normalization Algorithm 2015" ([URDNA2015], which RDFC-1.0 standardised
 //! without changing its output).
 //!
-//! Two things make it stricter than a general processor, both deliberate:
+//! Three things make it stricter than a general processor, all deliberate:
 //!
 //!  -  A context the registry does not hold is an error here, not
 //!     ActivityStreams. A signer resolved it to something; without it, the
@@ -23,6 +23,13 @@
 //!     labelling, whose worst case is factorial in the number of blank nodes
 //!     that look alike, is held to a budget of its own and gives up with
 //!     [`Error::CanonicalizationBudgetExceeded`] rather than run away.
+//!  -  A statement the algorithm would leave out — one naming a relative
+//!     IRI, a blank node as a predicate, or a malformed language tag — is an
+//!     error, not dropped. A reader of the JSON sees what was dropped, and a
+//!     signature, which covers only the statements, does not: Mastodon 5.0
+//!     refuses such a document for that reason (GHSA-5j82-r5fw-73xp, its
+//!     `canonicalize` with `safe: true`), and [`canonize`] does too.
+//!     [`to_rdf`] still drops them, as the specification says.
 //!
 //! [URDNA2015]: https://www.w3.org/TR/rdf-canon/
 
@@ -156,7 +163,7 @@ pub fn canonize_with(
     limits: Limits,
 ) -> Result<String, Error> {
     let expanded = expand_for_rdf(registry, document, limits)?;
-    let quads = to_rdf(&expanded)?;
+    let quads = write(&expanded, true)?;
     canonicalize(&quads)
 }
 
@@ -167,7 +174,21 @@ pub fn canonize_with(
 /// out, as the algorithm leaves them out; so is a literal whose language tag
 /// is not well formed.
 pub fn to_rdf(expanded: &Value) -> Result<Vec<Quad>, Error> {
-    let mut writer = Writer::default();
+    write(expanded, false)
+}
+
+/// [`to_rdf`], refusing (`strict`) rather than dropping a statement RDF
+/// cannot hold.
+///
+/// Strict, a term that would have been dropped is kept, and the statement
+/// that names it is refused as it is written, as the `json-ld` gem's
+/// `safe` mode refuses it as it is yielded: a node with a relative `@id` and
+/// nothing said of it makes no statement, and is no error.
+fn write(expanded: &Value, strict: bool) -> Result<Vec<Quad>, Error> {
+    let mut writer = Writer {
+        strict,
+        ..Writer::default()
+    };
     match expanded {
         Value::Array(items) => {
             for item in items {
@@ -190,6 +211,8 @@ struct Writer {
     /// Labels the document gave its blank nodes, and what they became.
     labels: BTreeMap<String, String>,
     next: usize,
+    /// Keep what would be dropped, and refuse the statements naming it.
+    strict: bool,
 }
 
 impl Writer {
@@ -210,16 +233,40 @@ impl Writer {
             self.labels.insert(label.to_owned(), mapped.clone());
             return Some(Term::Blank(mapped));
         }
-        well_formed_iri(id).then(|| Term::Iri(id.to_owned()))
+        (self.strict || well_formed_iri(id)).then(|| Term::Iri(id.to_owned()))
     }
 
-    fn emit(&mut self, subject: &Term, predicate: &str, object: Term, graph: &Option<Term>) {
+    fn emit(
+        &mut self,
+        subject: &Term,
+        predicate: &str,
+        object: Term,
+        graph: &Option<Term>,
+    ) -> Result<(), Error> {
+        if self.strict {
+            check_term(subject)?;
+            if let Some(label) = predicate.strip_prefix("_:") {
+                return Err(Error::InvalidStatement(format!(
+                    "the blank node _:{label} as a predicate"
+                )));
+            }
+            if !well_formed_iri(predicate) {
+                return Err(Error::InvalidStatement(format!(
+                    "{predicate} is not an absolute IRI"
+                )));
+            }
+            check_term(&object)?;
+            if let Some(graph) = graph {
+                check_term(graph)?;
+            }
+        }
         self.quads.push(Quad {
             subject: subject.clone(),
             predicate: predicate.to_owned(),
             object,
             graph: graph.clone(),
         });
+        Ok(())
     }
 
     /// Write a node object's statements into `graph`, returning the term
@@ -254,17 +301,17 @@ impl Writer {
                         let Some(kind) = kind.as_str() else { continue };
                         let object = self.id_term(kind);
                         if let (Some(subject), Some(object)) = (&subject, object) {
-                            self.emit(subject, RDF_TYPE, object, &graph);
+                            self.emit(subject, RDF_TYPE, object, &graph)?;
                         }
                     }
                 }
                 key if key.starts_with('@') => {}
                 property => {
-                    let usable = well_formed_iri(property);
+                    let usable = self.strict || well_formed_iri(property);
                     for value in values {
                         let object = self.object(value, &graph)?;
                         if let (true, Some(subject), Some(object)) = (usable, &subject, object) {
-                            self.emit(subject, property, object, &graph);
+                            self.emit(subject, property, object, &graph)?;
                         }
                     }
                 }
@@ -304,7 +351,7 @@ impl Writer {
             return Ok(None);
         };
         if map.contains_key("@value") {
-            return literal(map);
+            return literal(map, self.strict);
         }
         if let Some(items) = map.get("@list") {
             let items = match items {
@@ -325,26 +372,27 @@ impl Writer {
         for (index, item) in items.iter().enumerate() {
             let cell = &cells[index];
             if let Some(object) = self.object(item, graph)? {
-                self.emit(cell, RDF_FIRST, object, graph);
+                self.emit(cell, RDF_FIRST, object, graph)?;
             }
             let rest = cells
                 .get(index + 1)
                 .cloned()
                 .unwrap_or_else(|| Term::Iri(RDF_NIL.to_owned()));
-            self.emit(cell, RDF_REST, rest, graph);
+            self.emit(cell, RDF_REST, rest, graph)?;
         }
         Ok(cells.into_iter().next())
     }
 }
 
 /// The JSON-LD "Object to RDF Conversion" algorithm, for a value object.
-fn literal(map: &Map<String, Value>) -> Result<Option<Term>, Error> {
+fn literal(map: &Map<String, Value>, strict: bool) -> Result<Option<Term>, Error> {
     let value = &map["@value"];
     let datatype = map.get("@type").and_then(Value::as_str);
     if datatype == Some("@json") {
         return Err(Error::Unsupported("@json literal".to_owned()));
     }
     if let Some(datatype) = datatype
+        && !strict
         && !well_formed_iri(datatype)
     {
         return Ok(None);
@@ -384,7 +432,7 @@ fn literal(map: &Map<String, Value>) -> Result<Option<Term>, Error> {
         }
         Value::String(text) => match (language, datatype) {
             (Some(language), _) => {
-                if !well_formed_language(language) {
+                if !strict && !well_formed_language(language) {
                     return Ok(None);
                 }
                 return Ok(Some(Term::Literal {
@@ -407,6 +455,27 @@ fn literal(map: &Map<String, Value>) -> Result<Option<Term>, Error> {
         datatype,
         language: None,
     }))
+}
+
+/// Refuse a term RDF cannot hold, as the `json-ld` gem's
+/// `valid_extended?` does: an IRI that is not absolute, a literal whose
+/// datatype is not one, or whose language tag is malformed.
+fn check_term(term: &Term) -> Result<(), Error> {
+    match term {
+        Term::Iri(iri) if !well_formed_iri(iri) => Err(Error::InvalidStatement(format!(
+            "{iri} is not an absolute IRI"
+        ))),
+        Term::Literal { datatype, .. } if !well_formed_iri(datatype) => Err(
+            Error::InvalidStatement(format!("the datatype {datatype} is not an absolute IRI")),
+        ),
+        Term::Literal {
+            language: Some(language),
+            ..
+        } if !well_formed_language(language) => Err(Error::InvalidStatement(format!(
+            "the language tag {language} is malformed"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// XSD's canonical double, as JSON-LD writes it: `%1.15E` with the fraction's

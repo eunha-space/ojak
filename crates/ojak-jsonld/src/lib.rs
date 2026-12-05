@@ -150,6 +150,10 @@ pub enum Error {
     UnresolvedContext(String),
     /// Something JSON-LD allows that ojak does not turn into RDF.
     Unsupported(String),
+    /// A statement RDF cannot hold — naming a relative IRI, a blank node as
+    /// a predicate, or a malformed language tag — that [`rdf::canonize`]
+    /// refuses rather than leave out of what a signature covers.
+    InvalidStatement(String),
     /// Labelling the blank nodes of a dataset took more work than
     /// [`rdf::canonicalize`] allows one dataset.
     CanonicalizationBudgetExceeded,
@@ -170,6 +174,7 @@ impl fmt::Display for Error {
             }
             Self::UnresolvedContext(iri) => write!(f, "context not resolved: {iri}"),
             Self::Unsupported(what) => write!(f, "not supported in RDF: {what}"),
+            Self::InvalidStatement(why) => write!(f, "not a valid RDF statement: {why}"),
             Self::CanonicalizationBudgetExceeded => {
                 f.write_str("canonicalizing the dataset takes too much work")
             }

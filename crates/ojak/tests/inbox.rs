@@ -1370,10 +1370,13 @@ async fn a_relayed_activity_is_taken_on_its_linked_data_signature_before_its_pro
     let relay_key = format!("{relay}#main-key");
     let relayed = |activity: &Value| post("/ap/inbox", &relay_key, activity, activity);
 
-    // Proved, then signed over the proof, as Fedify and eunha sign.
+    // Proved, then signed over the proof, as Fedify and eunha sign: with
+    // the data integrity context, without which the proof's terms are blank
+    // nodes, and a Linked Data signature over them is refused.
     let both = |n: u32| {
         let mut create = signed_create(&author, n);
         create.as_object_mut().unwrap().remove("signature");
+        let create = integrity::with_data_integrity_context(create).unwrap();
         let proved = integrity::sign_object_integrity_proof(
             &create,
             &format!("{author}#ed25519-key"),
