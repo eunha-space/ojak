@@ -14,7 +14,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 # sfv, which ojak-sig reads RFC 9421's structured fields with, needs 1.95.
 rust-version = "1.95"
@@ -25,11 +25,11 @@ homepage = "https://ojak.dev/"
 [workspace.dependencies]
 # The workspace's own crates.  Each carries a version, which publishing
 # needs: on crates.io the path is dropped and the version is what remains.
-ojak = { path = "crates/ojak", version = "0.1.0" }
-ojak-axum = { path = "crates/ojak-axum", version = "0.1.0" }
-ojak-jsonld = { path = "crates/ojak-jsonld", version = "0.1.0" }
-ojak-sig = { path = "crates/ojak-sig", version = "0.1.0" }
-ojak-vocab = { path = "crates/ojak-vocab", version = "0.1.0" }
+ojak = { path = "crates/ojak", version = "0.1.1" }
+ojak-axum = { path = "crates/ojak-axum", version = "0.1.1" }
+ojak-jsonld = { path = "crates/ojak-jsonld", version = "0.1.1" }
+ojak-sig = { path = "crates/ojak-sig", version = "0.1.1" }
+ojak-vocab = { path = "crates/ojak-vocab", version = "0.1.1" }
 iri-string = { version = "0.7.12", default-features = false, features = ["alloc", "serde"] }
 serde = { version = "1.0.219", default-features = false, features = ["alloc", "derive"] }
 serde_json = "1.0.140"

@@ -102,6 +102,17 @@ to the signature creator. The inbox rejects `@graph`, `@included`, and
 `@reverse` in this verification path. Canonicalization has a work budget
 for blank-node labeling.
 
+As Mastodon 5.0 does (GHSA-5j82-r5fw-73xp), the signature is also refused
+when the document could read differently to a reader of JSON than the graph
+it signs: a node described in two places, or a typed value under a term
+(`ojak::sig::linked_data::ambiguous_shape`); or when it holds a statement RDF
+cannot, such as a relative IRI, a blank node as a predicate, or a malformed
+language tag, which canonicalization refuses rather than drops. A term no
+context defines is a blank-node predicate under ActivityStreams'
+`@vocab`, so a document signed with one is refused too: sign over the
+contexts that define every term, such as the data integrity context for a
+`proof`.
+
 Ojak uses bundled contexts by default. For Mastodon-compatible remote
 context loading, set `Builder::remote_contexts`. `contexts::Limits` bounds
 the number of loads and total time. `contexts::fetch_cached` accepts a 200

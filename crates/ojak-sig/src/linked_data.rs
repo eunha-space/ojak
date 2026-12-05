@@ -15,8 +15,15 @@
 //! and still verify. A caller that takes a document on the strength of this
 //! signature should read it as JSON-LD processing gives it, not as it was
 //! written; ojak's inbox does.
+//!
+//! Some rewritings even a JSON-LD reading cannot undo, so [`Signed::read`]
+//! refuses them first, as Mastodon 5.0 does (GHSA-5j82-r5fw-73xp): a node
+//! described in two places ([`ambiguous_shape`]), and a statement RDF cannot
+//! hold, which a signature would otherwise not cover
+//! ([`ojak_jsonld::rdf::canonize`]).
 
 use alloc::{
+    collections::BTreeSet,
     format,
     string::{String, ToString},
     vec::Vec,
@@ -78,13 +85,15 @@ pub fn sign(
         ));
     };
     let mut options = Map::new();
-    options.insert("type".into(), Value::from(RSA_SIGNATURE_2017));
     options.insert("creator".into(), Value::from(key_id));
     options.insert("created".into(), Value::from(timestamp(created)?));
     options.insert("expires".into(), Value::from(timestamp(expires)?));
 
+    // What is hashed is the options without their `type`, as `sign!` hashes
+    // `options.without('type', 'id', 'signatureValue')`.
     let message = message(registry, &options, members)?;
     let signature_value = private_key.sign(message.as_bytes());
+    options.insert("type".into(), Value::from(RSA_SIGNATURE_2017));
     options.insert("signatureValue".into(), Value::from(signature_value));
 
     let mut signed = members.clone();
@@ -144,6 +153,9 @@ impl Signed {
         let Some(Value::Object(signature)) = members.get("signature") else {
             return Err(Error::Missing("signature".into()));
         };
+        if ambiguous_shape(document) {
+            return Err(Error::Unsupported("ambiguous JSON-LD shape".into()));
+        }
         if signature.get("type").and_then(Value::as_str) != Some(RSA_SIGNATURE_2017) {
             return Err(Error::Unsupported("Linked Data Signature type".into()));
         }
@@ -230,6 +242,56 @@ fn hash(registry: &Registry, document: &Value) -> Result<String, Error> {
     Ok(hex)
 }
 
+/// Whether `document` can be read differently from another document that
+/// stands for the very same RDF dataset, by code that reads the JSON tree
+/// rather than the dataset: Mastodon's `ambiguous_jsonld_structure?`.
+///
+/// Two shapes are ambiguous. A node described — given anything beside its
+/// `id` — in two places, which RDF merges and a tree reader reads one of; and
+/// a value object under a term that carries more than `@value` and
+/// `@language`, whose `@type` or `@direction` a tree reader ignores. A key
+/// that is a keyword, or has a colon in it, is not a term.
+#[must_use]
+pub fn ambiguous_shape(document: &Value) -> bool {
+    fn walk(value: &Value, described: &mut BTreeSet<String>, term: bool) -> bool {
+        match value {
+            Value::Array(items) => items.iter().any(|item| walk(item, described, term)),
+            Value::Object(members) => {
+                if members.contains_key("@value") {
+                    return term
+                        && members
+                            .keys()
+                            .any(|key| key != "@value" && key != "@language");
+                }
+                // Ruby's `json['id'] || json['@id']`.
+                let id = match members.get("id") {
+                    None | Some(Value::Null | Value::Bool(false)) => members.get("@id"),
+                    id => id,
+                };
+                let mut rest = members
+                    .iter()
+                    .filter(|(key, _)| !matches!(key.as_str(), "id" | "@id" | "@context"))
+                    .peekable();
+                if let Some(Value::String(id)) = id
+                    && rest.peek().is_some()
+                    && !described.insert(id.clone())
+                {
+                    return true;
+                }
+                rest.any(|(key, value)| {
+                    walk(
+                        value,
+                        described,
+                        !key.starts_with('@') && !key.contains(':'),
+                    )
+                })
+            }
+            _ => false,
+        }
+    }
+    walk(document, &mut BTreeSet::new(), false)
+}
+
 /// `Time#iso8601` in UTC: whole seconds, `Z`.
 fn timestamp(seconds: i64) -> Result<String, Error> {
     chrono::DateTime::from_timestamp(seconds, 0)
@@ -278,6 +340,42 @@ mod tests {
             json!(["https://www.w3.org/ns/activitystreams", SECURITY_CONTEXT])
         );
         assert_eq!(with_security_context(None), json!(SECURITY_CONTEXT));
+    }
+
+    #[test]
+    fn a_node_described_twice_is_ambiguous() {
+        let note = json!({"id": "https://a.example/notes/1", "type": "Note"});
+        assert!(ambiguous_shape(&json!({
+            "id": "https://a.example/activities/1",
+            "object": note,
+            "target": note,
+        })));
+        // Referred to twice, described once, is not.
+        assert!(!ambiguous_shape(&json!({
+            "id": "https://a.example/activities/1",
+            "object": note,
+            "target": "https://a.example/notes/1",
+            "context": {"id": "https://a.example/notes/1"},
+        })));
+        // `@id` counts as `id` does.
+        assert!(ambiguous_shape(&json!({
+            "object": note,
+            "target": {"@id": "https://a.example/notes/1", "content": "hi"},
+        })));
+    }
+
+    #[test]
+    fn a_typed_value_under_a_term_is_ambiguous() {
+        assert!(ambiguous_shape(&json!({
+            "content": {"@value": "hi", "@type": "https://a.example/html"},
+        })));
+        assert!(!ambiguous_shape(&json!({
+            "content": {"@value": "hi", "@language": "en"},
+        })));
+        // Not under a term: a keyword, or a key with a colon.
+        assert!(!ambiguous_shape(&json!({
+            "as:content": {"@value": "hi", "@type": "https://a.example/html"},
+        })));
     }
 
     #[test]

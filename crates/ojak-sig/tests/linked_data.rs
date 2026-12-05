@@ -185,3 +185,18 @@ fn graph_restructuring_is_refused() {
         Err(Error::Unsupported(_))
     ));
 }
+
+/// GHSA-5j82-r5fw-73xp: a node described in two places verifies, since RDF
+/// merges the two, while a tree reader reads one; Mastodon 5.0 refuses it
+/// before trying the key, and so does ojak.
+#[test]
+fn an_ambiguous_shape_is_refused() {
+    let registry = Registry::bundled();
+    let mut document = signed("create_note");
+    let object = document["object"].clone();
+    document["object"] = json!([object.clone(), {"id": object["id"], "type": "Note"}]);
+    assert_eq!(
+        verify(&registry, &document, &public_key(), NOW),
+        Err(Error::Unsupported("ambiguous JSON-LD shape".into()))
+    );
+}
