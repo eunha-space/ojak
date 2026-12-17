@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vitepress";
 
 const repository = "https://github.com/eunha-space/ojak";
@@ -26,15 +27,37 @@ export default defineConfig({
   ],
   // Each page's own title, which the defaults above leave out.
   transformPageData(page) {
-    const title = page.frontmatter.layout === "home" ? "Ojak" : `${page.title} | Ojak`;
+    const title = `${page.title} | Ojak`;
     page.frontmatter.head ??= [];
     page.frontmatter.head.push(["meta", { property: "og:title", content: title }]);
   },
   lang: "en",
   cleanUrls: true,
   lastUpdated: true,
-  sitemap: { hostname: "https://ojak.dev" },
+  sitemap: {
+    hostname: "https://ojak.dev",
+    // The landing page is not a VitePress page, so it is added here.
+    transformItems: (items) => [{ url: "" }, ...items],
+  },
+  vite: {
+    plugins: [
+      {
+        // The hand-written landing page in site/ (see build.mjs), served at /
+        // by `mise run docs:dev` as it is on ojak.dev.
+        name: "ojak-landing",
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            if (req.url !== "/" && req.url !== "/index.html") return next();
+            res.setHeader("Content-Type", "text/html; charset=utf-8");
+            res.end(readFileSync(new URL("../../site/index.html", import.meta.url)));
+          });
+        },
+      },
+    ],
+  },
   themeConfig: {
+    // A full page load, since the landing page is outside VitePress's router.
+    logoLink: { link: "/", target: "_self" },
     nav: [
       { text: "Introduction", link: "/intro" },
       { text: "Getting started", link: "/getting-started" },

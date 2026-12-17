@@ -20,6 +20,12 @@ run("cargo", [
 ]);
 run(process.execPath, ["node_modules/vitepress/bin/vitepress.js", "build"]);
 
+// The landing page is written by hand in site/, as eunha.social's is, and
+// laid over the build at the root; every docs page keeps its address.
+const site = fileURLToPath(new URL("../site/", import.meta.url));
+const dist = fileURLToPath(new URL(".vitepress/dist/", import.meta.url));
+cpSync(site, dist, { recursive: true });
+
 const api = new URL(".vitepress/dist/api/", import.meta.url);
 mkdirSync(api, { recursive: true });
 cpSync(join(target, "doc"), api, { recursive: true });

@@ -1,0 +1,355 @@
+<!doctype html>
+<!--
+  ojak.dev's landing page, written by hand in the manner of eunha.social's.
+  docs/build.mjs copies this directory over the VitePress build, so the docs
+  keep their addresses (/getting-started, /guide/, /api/...) beside it.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ojak — a bridge between your application and the fediverse</title>
+<meta name="description" content="Ojak is a Rust framework for building ActivityPub applications. Your application keeps its own data; Ojak does the protocol around it: serving, verifying, fetching and delivering.">
+<link rel="canonical" href="https://ojak.dev/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ojak">
+<meta property="og:url" content="https://ojak.dev/">
+<meta property="og:title" content="Ojak">
+<meta property="og:description" content="A bridge between your application and the fediverse.">
+<meta property="og:image" content="https://ojak.dev/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Ojak: a bridge between your application and the fediverse.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#f8f4eb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#00102a" media="(prefers-color-scheme: dark)">
+<style>
+  :root {
+    color-scheme: light dark;
+
+    /* eunha's colours, so the two sites read as one family. */
+    --navy:  #00102a;
+    --cream: #f8f4eb;
+    --mint:  #7ae2d1;
+    --lilac: #b197ed;
+
+    --bg:            var(--cream);
+    --bg-sunken:     #f1ece0;
+    --fg:            var(--navy);
+    --fg-muted:      #47536a;
+    --fg-faint:      #616d84;
+    --border:        #e0d9c9;
+    --border-strong: #cbc2ae;
+    --accent:        #157a6c;
+
+    --btn-bg: var(--navy);
+    --btn-fg: var(--cream);
+
+    --measure: 34rem;
+    --gap: clamp(3.5rem, 9vw, 6rem);
+
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+            "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+            "Liberation Mono", monospace;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:            var(--navy);
+      --bg-sunken:     #04182f;
+      --fg:            var(--cream);
+      --fg-muted:      #a9b4c6;
+      --fg-faint:      #7686a0;
+      --border:        #16273f;
+      --border-strong: #26374f;
+      --accent:        var(--mint);
+
+      --btn-bg: var(--mint);
+      --btn-fg: var(--navy);
+    }
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html { -webkit-text-size-adjust: 100%; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--sans);
+    font-size: 1rem;
+    line-height: 1.65;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    max-width: 46rem;
+    margin: 0 auto;
+    padding: 0 1.5rem;
+  }
+
+  a { color: inherit; text-decoration-color: var(--border-strong); text-underline-offset: 0.2em; }
+  a:hover { text-decoration-color: currentColor; }
+
+  code { font-family: var(--mono); font-size: 0.9em; }
+
+  /* ---- header ---------------------------------------------------------- */
+
+  header {
+    padding: clamp(3rem, 9vw, 5rem) 0 0;
+  }
+
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--fg-faint);
+    margin: 0 0 1.75rem;
+  }
+
+  h1 {
+    font-size: clamp(2.75rem, 9vw, 4.25rem);
+    line-height: 1.02;
+    letter-spacing: -0.035em;
+    font-weight: 600;
+    margin: 0 0 1.25rem;
+  }
+
+  .lede {
+    font-size: clamp(1.125rem, 2.5vw, 1.3125rem);
+    line-height: 1.5;
+    color: var(--fg-muted);
+    max-width: var(--measure);
+    margin: 0;
+    text-wrap: pretty;
+  }
+  .lede strong { color: var(--fg); font-weight: 600; }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.625rem;
+    margin-top: 2.25rem;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.9375rem;
+    font-weight: 500;
+    padding: 0.5rem 1rem;
+    border-radius: 0.5rem;
+    border: 1px solid var(--border-strong);
+    text-decoration: none;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+  .btn:hover { background: var(--bg-sunken); }
+  .btn-primary {
+    background: var(--btn-bg);
+    color: var(--btn-fg);
+    border-color: var(--btn-bg);
+  }
+  .btn-primary:hover { background: var(--btn-bg); opacity: 0.88; }
+
+  /* ---- install --------------------------------------------------------- */
+
+  .install {
+    margin-top: 2.25rem;
+    max-width: var(--measure);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    background: var(--bg-sunken);
+    overflow: hidden;
+  }
+  .install .label {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--fg-faint);
+    padding: 0.45rem 1rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .install pre {
+    margin: 0;
+    padding: 0.85rem 1rem;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 0.9rem;
+    line-height: 1.55;
+  }
+  .install .k { color: var(--fg-muted); }
+  .install .s { color: var(--accent); }
+
+  /* ---- sections -------------------------------------------------------- */
+
+  section { margin-top: var(--gap); }
+
+  h2 {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--fg-faint);
+    margin: 0 0 1.5rem;
+  }
+
+  .points {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 1.75rem;
+  }
+  @media (min-width: 40rem) {
+    .points { grid-template-columns: 1fr 1fr; gap: 2rem 2.5rem; }
+  }
+  .points h3 {
+    font-size: 1.0625rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    margin: 0 0 0.35rem;
+  }
+  .points p {
+    margin: 0;
+    color: var(--fg-muted);
+    text-wrap: pretty;
+  }
+  .points .more {
+    display: inline-block;
+    margin-top: 0.5rem;
+    font-size: 0.875rem;
+    color: var(--fg);
+  }
+
+  .prose p {
+    max-width: var(--measure);
+    margin: 0 0 1rem;
+    color: var(--fg-muted);
+    text-wrap: pretty;
+  }
+  .prose p:last-child { margin-bottom: 0; }
+  .prose strong { color: var(--fg); font-weight: 600; }
+
+  /* ---- footer ---------------------------------------------------------- */
+
+  footer {
+    margin-top: var(--gap);
+    border-top: 1px solid var(--border);
+    padding: 2rem 0 4rem;
+    font-size: 0.875rem;
+    color: var(--fg-faint);
+  }
+  footer p { max-width: none; margin: 0; }
+  footer a { color: var(--fg-muted); }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+
+  <header>
+    <p class="eyebrow">ActivityPub · for Rust</p>
+    <h1>Ojak</h1>
+    <p class="lede">
+      <strong>A bridge between your application and the fediverse.</strong>
+      Your application keeps its own data. Ojak does the protocol around it:
+      serving, verifying, fetching and delivering.
+    </p>
+
+    <div class="actions">
+      <a class="btn btn-primary" href="/getting-started">Get started</a>
+      <a class="btn" href="/intro">What is Ojak?</a>
+      <a class="btn" href="/guide/">Read the guide</a>
+      <a class="btn" href="/api/ojak/index.html">API reference</a>
+      <a class="btn" href="https://github.com/eunha-space/ojak">Source on GitHub</a>
+    </div>
+
+    <div class="install">
+      <div class="label">Cargo.toml</div>
+      <pre><code><span class="k">[dependencies]</span>
+ojak = <span class="s">"0.1"</span></code></pre>
+    </div>
+  </header>
+
+  <section aria-labelledby="what">
+    <h2 id="what">What it does</h2>
+    <ul class="points">
+      <li>
+        <h3>Your application owns its data</h3>
+        <p>
+          Ojak never holds a follower, a post or an account of its own. It
+          asks your application, and does the protocol around what it is told.
+        </p>
+        <a class="more" href="/guide/concepts">Concepts</a>
+      </li>
+      <li>
+        <h3>Strict about who said what</h3>
+        <p>
+          Every activity is authenticated by an HTTP signature or an FEP-8b32
+          proof before your code sees it, and nothing embedded is trusted that
+          its sender cannot vouch for.
+        </p>
+        <a class="more" href="/guide/inbox">The inbox</a>
+      </li>
+      <li>
+        <h3>JSON-LD read by meaning</h3>
+        <p>
+          Documents are read by what their keys stand for, not how they are
+          spelled, over contexts Ojak ships instead of fetching.
+        </p>
+        <a class="more" href="/guide/concepts#documents-are-read-by-meaning">Reading documents</a>
+      </li>
+      <li>
+        <h3>Portable objects</h3>
+        <p>
+          Objects whose identity is a key rather than a hostname (FEP-ef61),
+          signed with a key that need not live on the server.
+        </p>
+        <a class="more" href="/guide/portable">Portable objects</a>
+      </li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="runs-on" class="prose">
+    <h2 id="runs-on">What it runs on</h2>
+    <p>
+      The framework runs on Tokio, with an adapter for axum and PostgreSQL
+      backends for its queue and cache. What does no I/O is kept apart from
+      what does: the vocabulary and JSON-LD crates are <code>no_std</code>,
+      and signatures and proofs are a crate of their own.
+      <a href="/crates">The crate list</a> says what is where.
+    </p>
+    <p>
+      Ojak is young, and while it is 0.x a breaking change takes a new minor
+      version. <a href="/showcase">Applications built on it</a> include
+      eunha and Oeee Cafe.
+    </p>
+  </section>
+
+  <section aria-labelledby="name" class="prose">
+    <h2 id="name">The name</h2>
+    <p>
+      Ojak comes from <strong>Ojakgyo</strong> (오작교, 烏鵲橋), the bridge of
+      crows and magpies that, in the Korean telling of the Weaver and the
+      Herdsman, spans the Milky Way so that two stars kept apart can meet.
+    </p>
+  </section>
+
+</div>
+
+<footer>
+  <div class="wrap">
+    <p>
+      Ojak — ActivityPub for Rust.
+      Released under the <a href="https://github.com/eunha-space/ojak/blob/main/LICENSE">MIT License</a>.
+    </p>
+  </div>
+</footer>
+
+</body>
+</html>
