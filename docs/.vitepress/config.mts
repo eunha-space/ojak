@@ -19,7 +19,7 @@ export default defineConfig({
       "meta",
       {
         property: "og:image:alt",
-        content: "Ojak: a bridge of birds across the Milky Way, between Altair and Vega.",
+        content: "Ojak: a bridge between your application and the fediverse.",
       },
     ],
     ["meta", { name: "twitter:card", content: "summary_large_image" }],
