@@ -494,9 +494,51 @@ impl PublishedKey {
 
 /// `key_id` if `actor` publishes it as its own key: as [`published_key_pem`]
 /// reads a `publicKey`, or an Ed25519 `assertionMethod` Multikey (FEP-521a)
-/// whose `id` is `key_id` and whose `controller` is the actor.
+/// whose `id` is `key_id` and whose `controller` is the actor, and which is
+/// not `revoked`.
+///
+/// It does not know the time, so a Multikey past its `expires` is still
+/// returned; [`published_key_at`] leaves that out too.
 #[must_use]
 pub fn published_key(actor: &Value, key_id: &str) -> Option<PublishedKey> {
+    published_key_when(actor, key_id, None)
+}
+
+/// [`published_key`], leaving out a Multikey whose `expires` is not after
+/// `now`, in Unix seconds, as Mastodon 5.0.2 keeps only a usable key
+/// (`Keypair.usable`).
+#[must_use]
+pub fn published_key_at(actor: &Value, key_id: &str, now: i64) -> Option<PublishedKey> {
+    published_key_when(actor, key_id, Some(now))
+}
+
+/// Whether an `assertionMethod` Multikey may verify anything: it is not
+/// `revoked` (any value but `false`, `null` or an empty one) and, when `now`
+/// is given, its `expires`, if it reads as an XSD dateTime, is after `now`.
+/// An `expires` that does not read as a time is none, as Mastodon stores it.
+#[must_use]
+pub fn multikey_is_usable(method: &Value, now: Option<i64>) -> bool {
+    let revoked = match method.get("revoked") {
+        None | Some(Value::Null | Value::Bool(false)) => false,
+        Some(Value::String(text)) => !text.trim().is_empty(),
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(members)) => !members.is_empty(),
+        Some(_) => true,
+    };
+    if revoked {
+        return false;
+    }
+    let expires = method
+        .get("expires")
+        .and_then(Value::as_str)
+        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text.trim()).ok());
+    match (now, expires) {
+        (Some(now), Some(expires)) => expires.timestamp() > now,
+        _ => true,
+    }
+}
+
+fn published_key_when(actor: &Value, key_id: &str, now: Option<i64>) -> Option<PublishedKey> {
     if let Some(pem) = published_key_pem(actor, key_id) {
         return Some(PublishedKey::RsaPem(pem));
     }
@@ -508,6 +550,7 @@ pub fn published_key(actor: &Value, key_id: &str) -> Option<PublishedKey> {
     methods.into_iter().find_map(|method| {
         if method.get("id").and_then(Value::as_str) != Some(key_id)
             || method.get("controller").and_then(Value::as_str) != Some(actor_id)
+            || !multikey_is_usable(method, now)
         {
             return None;
         }

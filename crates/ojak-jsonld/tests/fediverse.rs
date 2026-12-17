@@ -50,6 +50,30 @@ fn bundled_contexts_all_parse() {
     }
 }
 
+/// The data integrity context answers to the `http` spelling Mastodon 5.0.1
+/// preloads it under, as the security context does.
+#[test]
+fn the_data_integrity_context_answers_to_http() {
+    let registry = registry();
+    for iri in [
+        "http://w3id.org/security/data-integrity/v2",
+        "https://w3id.org/security/data-integrity/v2",
+    ] {
+        assert!(registry.knows(iri), "{iri} is not bundled");
+    }
+    let document = json!({
+        "@context": ["https://www.w3.org/ns/activitystreams", "http://w3id.org/security/data-integrity/v2"],
+        "type": "Note",
+        "proof": { "type": "DataIntegrityProof", "cryptosuite": "eddsa-jcs-2022" }
+    });
+    let expanded = expand(&registry, &document).expect("expands");
+    assert!(
+        node(expanded.document())
+            .get(format!("{SEC}proof"))
+            .is_some()
+    );
+}
+
 /// A Mastodon actor, with the `@context` Mastodon actually emits.
 fn mastodon_actor() -> Value {
     json!({

@@ -444,3 +444,62 @@ fn a_covered_header_that_was_not_sent_is_refused() {
         Err(Rejection::Invalid(_))
     ));
 }
+
+/// A FEP-521a Multikey that is revoked, or past its `expires`, is not a key
+/// the actor vouches for any more (Mastodon 5.0.2's `Keypair.usable`).
+#[test]
+fn a_revoked_or_expired_multikey_is_not_published() {
+    const MULTIKEY_ID: &str = "https://remote.example/users/bob#ed25519-key";
+    let actor = |extra: serde_json::Value| {
+        let mut method = json!({
+            "id": MULTIKEY_ID,
+            "type": "Multikey",
+            "controller": "https://remote.example/users/bob",
+            "publicKeyMultibase": "z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2"
+        });
+        for (name, value) in extra.as_object().unwrap() {
+            method[name] = value.clone();
+        }
+        json!({"id": "https://remote.example/users/bob", "assertionMethod": [method]})
+    };
+    let at = |text: &str| {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .unwrap()
+            .timestamp()
+    };
+
+    assert!(verification::published_key(&actor(json!({})), MULTIKEY_ID).is_some());
+    assert!(verification::published_key(&actor(json!({"revoked": false})), MULTIKEY_ID).is_some());
+    assert!(
+        verification::published_key(
+            &actor(json!({"revoked": "2026-12-01T00:00:00Z"})),
+            MULTIKEY_ID
+        )
+        .is_none(),
+        "a revoked key is never usable"
+    );
+
+    let expiring = actor(json!({"expires": "2027-01-01T00:00:00Z"}));
+    assert!(
+        verification::published_key(&expiring, MULTIKEY_ID).is_some(),
+        "without the time, expiry is not known"
+    );
+    assert!(
+        verification::published_key_at(&expiring, MULTIKEY_ID, at("2026-12-31T23:59:59Z"))
+            .is_some()
+    );
+    assert!(
+        verification::published_key_at(&expiring, MULTIKEY_ID, at("2027-01-01T00:00:00Z"))
+            .is_none(),
+        "a key is expired from its `expires` on"
+    );
+    assert!(
+        verification::published_key_at(
+            &actor(json!({"expires": "someday"})),
+            MULTIKEY_ID,
+            at("2030-01-01T00:00:00Z")
+        )
+        .is_some(),
+        "an `expires` that is not a time is none"
+    );
+}

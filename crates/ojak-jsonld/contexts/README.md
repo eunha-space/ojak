@@ -50,7 +50,7 @@ Fetched verbatim from their canonical URLs on 2026-09-17:
 | `security-v1.jsonld`                | <https://w3id.org/security/v1>                                                                                                |
 | `identity-v1.jsonld`                | <https://w3id.org/identity/v1>, transcribed 2026-10-02 from Mastodon 4.7.1's `config/initializers/json_ld_identity.rb`        |
 | `security-data-integrity-v1.jsonld` | <https://w3id.org/security/data-integrity/v1>                                                                                 |
-| `security-data-integrity-v2.jsonld` | <https://w3id.org/security/data-integrity/v2>, fetched 2026-09-27                                                             |
+| `security-data-integrity-v2.jsonld` | <https://w3id.org/security/data-integrity/v2>, fetched 2026-09-27; also answers to `http://`, as Mastodon 5.0.1 preloads it |
 | `security-multikey-v1.jsonld`       | <https://w3id.org/security/multikey/v1>                                                                                       |
 | `did-v1.jsonld`                     | <https://www.w3.org/ns/did/v1>                                                                                                |
 | `cid-v1.jsonld`                     | <https://www.w3.org/ns/cid/v1>                                                                                                |

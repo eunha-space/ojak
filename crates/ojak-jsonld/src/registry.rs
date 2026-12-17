@@ -62,8 +62,12 @@ const BUNDLED: &[Bundled] = &[
     },
     Bundled {
         iri: "https://w3id.org/security/data-integrity/v2",
-        // Where w3id.org redirects to.
-        aliases: &["https://www.w3.org/2025/credentials/vcdi/context/v2.jsonld"],
+        // Where w3id.org redirects to, and the `http` spelling Mastodon 5.0.1
+        // preloads it under (`config/initializers/json_ld_vcdi2.rb`).
+        aliases: &[
+            "https://www.w3.org/2025/credentials/vcdi/context/v2.jsonld",
+            "http://w3id.org/security/data-integrity/v2",
+        ],
         document: include_str!("../contexts/security-data-integrity-v2.jsonld"),
     },
     Bundled {

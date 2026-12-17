@@ -467,7 +467,8 @@ pub(super) async fn prove<D: Clone + Send + Sync + 'static>(
     // Every proof by a key on the actor's origin is tried, in order; a
     // document may carry one per suite, or one by a key its actor no longer
     // lists beside one by the key it does.
-    let proofs: Vec<_> = integrity::integrity_proofs(document, chrono::Utc::now().timestamp())
+    let now = chrono::Utc::now().timestamp();
+    let proofs: Vec<_> = integrity::integrity_proofs(document, now)
         .into_iter()
         .filter(|(_, _, method)| crate::origin::same_origin(method, actor))
         .collect();
@@ -491,8 +492,8 @@ pub(super) async fn prove<D: Clone + Send + Sync + 'static>(
         .map_err(|error| error.to_string())?;
     let mut why = String::new();
     for (proof, _, method) in proofs {
-        let Some(multibase) = assertion_method(&fetched.json, &method) else {
-            why = format!("{actor} does not list {method} as an assertionMethod");
+        let Some(multibase) = assertion_method(&fetched.json, &method, now) else {
+            why = format!("{actor} does not list {method} as a usable assertionMethod");
             continue;
         };
         let verified = integrity::decode_multikey(&multibase).and_then(|public_key| {
@@ -548,16 +549,18 @@ pub(super) async fn establish<D: Clone + Send + Sync + 'static>(
     Ok((fetched.json, actor))
 }
 
-/// The `publicKeyMultibase` of the `assertionMethod` `method` an actor lists.
-fn assertion_method(actor: &Value, method: &str) -> Option<String> {
+/// The `publicKeyMultibase` of the `assertionMethod` `method` an actor lists,
+/// unless it is revoked or expired at `now`.
+fn assertion_method(actor: &Value, method: &str, now: i64) -> Option<String> {
     let methods = match actor.get("assertionMethod")? {
         Value::Array(items) => items.iter().collect(),
         item => vec![item],
     };
     methods.into_iter().find_map(|item| {
-        (item.get("id").and_then(Value::as_str) == Some(method))
-            .then(|| item.get("publicKeyMultibase")?.as_str().map(str::to_owned))
-            .flatten()
+        (item.get("id").and_then(Value::as_str) == Some(method)
+            && verification::multikey_is_usable(item, Some(now)))
+        .then(|| item.get("publicKeyMultibase")?.as_str().map(str::to_owned))
+        .flatten()
     })
 }
 
@@ -586,7 +589,8 @@ async fn fetch_key<D: Clone + Send + Sync + 'static>(
     if !crate::origin::same_host(&document.id, key_id) {
         return None;
     }
-    let key = verification::published_key(&document.json, key_id)?;
+    let key =
+        verification::published_key_at(&document.json, key_id, chrono::Utc::now().timestamp())?;
     Some(Published {
         key,
         actor: Url::parse(&document.id).ok()?,
