@@ -65,19 +65,18 @@ unauthenticated.
 4.  The key comes from the application (`known_key`), the key-value store, or
     is fetched, and has to be one its actor publishes as its own: an RSA
     `publicKey`, or, for RFC 9421, an Ed25519 Multikey it lists in its
-    `assertionMethod`. A Multikey marked `revoked`, or whose `expires` has
-    passed, is not used (FEP-521a). A key ID that is the actor's own `id`, as PeerTube
+    `assertionMethod`. A key ID that is the actor's own `id`, as PeerTube
     signs, names its `#main-key`. A key that no longer verifies is fetched
     once more. The *sender* is that actor. A
     fetched key that verifies and came with its actor's document, handed to
     an application that stores actors (`key_fetched`) and gives their keys
     back (`known_key`), is left to the application rather than cached as
     well. A key that does not verify is cached all the same, so that a run of
-    forged requests does not fetch it again.
+    forged requests does not fetch it again. A Multikey marked `revoked`, or
+    whose `expires` has passed, is not used, as FEP-521a has it.
 5.  Failing a signature, an FEP-8b32 integrity proof on the activity
     authenticates it instead, with a key the actor lists in its
-    `assertionMethod`, on the actor's origin, and has not revoked or let
-    expire.
+    `assertionMethod`, on the actor's origin, and has not revoked or let expire.
 6.  The activity's `actor`, and its `id` when it has one, have to be on the
     sender's origin. A server vouches for its own actors, as Mastodon's rule
     has it, and for nobody else's.
