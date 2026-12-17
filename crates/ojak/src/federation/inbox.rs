@@ -54,6 +54,10 @@ pub struct Received<T> {
     /// for an application whose handlers read JSON. An activity taken on its
     /// Linked Data signature is here as JSON-LD reads it, in ojak's spelling,
     /// since that and not its sender's spelling is what the signature covers.
+    /// One a server's actor sent, taken on its integrity proof, is here as
+    /// the proof covers it: without its proofs, and with the proof's own
+    /// `@context` when the proof restates one, since what the document adds
+    /// after it is not signed.
     pub vouched: Value,
     /// The server's actor that delivered it, when that was not its sender's
     /// server: a relay, or a server forwarding a reply. The activity is taken
@@ -692,6 +696,8 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
     // How an activity taken on its Linked Data signature reads (see
     // `read_linked_data`); `None` for every other activity.
     let mut read: Option<Value> = None;
+    // What an integrity proof covers, when the activity was taken on one.
+    let mut proven: Option<Value> = None;
     // Who delivered it, when that was not the actor's server.
     let mut forwarder: Option<Url> = None;
     let mut vouched_by = VouchedBy::Signature;
@@ -747,8 +753,13 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
                     sender
                 }
                 checked => match signer::prove(&context, &document, &actor).await {
-                    Ok(sender) => {
+                    Ok((sender, covered)) => {
                         vouched_by = VouchedBy::Proof;
+                        // Read as the proof covers it, and not as it came: the
+                        // proof's `@context` need only begin the document's,
+                        // and what follows it, unsigned, could give the signed
+                        // terms another meaning (Mastodon 5.0.3).
+                        proven = Some(covered);
                         sender
                     }
                     // Signed by someone other than the actor: forwarded, by
@@ -879,11 +890,15 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
         }
     }
 
-    let (normalized, vouched) =
-        match readings(&document, read.as_ref(), &sender, inner.read_as_written) {
-            Ok(readings) => readings,
-            Err(error) => return status(StatusCode::BAD_REQUEST, &error),
-        };
+    let (normalized, vouched) = match readings(
+        proven.as_ref().unwrap_or(&document),
+        read.as_ref(),
+        &sender,
+        inner.read_as_written,
+    ) {
+        Ok(readings) => readings,
+        Err(error) => return status(StatusCode::BAD_REQUEST, &error),
+    };
     // The document may have been fetched again from its origin, and what it
     // reads as may differ from what it says; both are held to the limits.
     for checked in [&document, &normalized] {
@@ -912,7 +927,10 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
         }
         // Who it is addressed to is read as everything else is; what is
         // forwarded is the activity as it came, its signature intact.
-        let collections = forwarded_to(&context, read.as_ref().unwrap_or(&document));
+        let collections = forwarded_to(
+            &context,
+            read.as_ref().or(proven.as_ref()).unwrap_or(&document),
+        );
         if !collections.is_empty() {
             let to = ForwardTo::Collections(collections);
             forward(&context, &origin, id, &document, to).await;
@@ -992,6 +1010,9 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
             });
             if let Some(read) = read {
                 payload["read"] = read;
+            }
+            if let Some(proven) = proven {
+                payload["proven"] = proven;
             }
             if let Some(forwarder) = &forwarder {
                 payload["forwarder"] = Value::from(forwarder.as_str());
@@ -1303,7 +1324,7 @@ impl<D: Clone + Send + Sync + 'static> InboxWorker<D> {
                 VouchedBy::Signature
             });
         let (normalized, vouched) = readings(
-            &document,
+            payload.get("proven").unwrap_or(&document),
             payload.get("read"),
             &sender,
             self.federation.inner.read_as_written,

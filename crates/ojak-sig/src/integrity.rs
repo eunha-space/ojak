@@ -249,6 +249,28 @@ pub fn verify_object_integrity_proof(
     proof: &Map<String, Value>,
     public_key: &PublicKey,
 ) -> Result<(), Error> {
+    verify_proof(document, proof, public_key, true).map(drop)
+}
+
+/// Verify an integrity `proof` on `document` against `public_key`, as
+/// [`verify_object_integrity_proof`] does, and return the document the
+/// proof covers: `document` without its proofs, without a legacy Linked
+/// Data `signature` the proof did not cover, and, for `eddsa-jcs-2022`,
+/// with the proof's own `@context` when the proof restates one.
+///
+/// That is the document to read. The proof's `@context` need only be a
+/// prefix of the document's, so whatever the document adds after it was
+/// not signed, and could give the signed terms another meaning to a
+/// JSON-LD reader. Mastodon 5.0.3 reads the verified document for the same
+/// reason (`ActivityPub::ObjectIntegrityProof#verify!`).
+///
+/// # Errors
+/// As [`verify_object_integrity_proof`].
+pub fn verified_by_integrity_proof(
+    document: &Value,
+    proof: &Map<String, Value>,
+    public_key: &PublicKey,
+) -> Result<Value, Error> {
     verify_proof(document, proof, public_key, true)
 }
 
@@ -263,7 +285,7 @@ pub fn verify_embedded_integrity_proof(
     proof: &Map<String, Value>,
     public_key: &PublicKey,
 ) -> Result<(), Error> {
-    verify_proof(document, proof, public_key, false)
+    verify_proof(document, proof, public_key, false).map(drop)
 }
 
 fn verify_proof(
@@ -271,7 +293,7 @@ fn verify_proof(
     proof: &Map<String, Value>,
     public_key: &PublicKey,
     allow_legacy_signature: bool,
-) -> Result<(), Error> {
+) -> Result<Value, Error> {
     let suite = proof
         .get("cryptosuite")
         .and_then(Value::as_str)
@@ -359,7 +381,8 @@ fn verify_proof(
     }
 
     for candidate in candidates {
-        let doc_canon = match serde_json_canonicalizer::to_string(&Value::Object(candidate)) {
+        let candidate = Value::Object(candidate);
+        let doc_canon = match serde_json_canonicalizer::to_string(&candidate) {
             Ok(c) => c,
             Err(_) => continue,
         };
@@ -368,7 +391,7 @@ fn verify_proof(
         hash_data[32..].copy_from_slice(&Sha256::digest(doc_canon.as_bytes()));
 
         if verify_signature(suite, public_key, &hash_data, &signature_bytes)? {
-            return Ok(());
+            return Ok(candidate);
         }
     }
     Err(Error::Invalid)

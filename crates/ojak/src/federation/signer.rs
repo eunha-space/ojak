@@ -450,12 +450,14 @@ pub(super) async fn verify_linked_data<D: Clone + Send + Sync + 'static>(
 
 /// Who an FEP-8b32 integrity proof on `document` says made it: the actor
 /// `actor`, when the proof verifies with a key the actor lists as an
-/// `assertionMethod` and that key is on the actor's origin.
+/// `assertionMethod` and that key is on the actor's origin. With it comes
+/// what the proof covers, which is what is to be read of `document`
+/// ([`integrity::verified_by_integrity_proof`](crate::sig::integrity::verified_by_integrity_proof)).
 pub(super) async fn prove<D: Clone + Send + Sync + 'static>(
     context: &Context<D>,
     document: &Value,
     actor: &str,
-) -> Result<Url, String> {
+) -> Result<(Url, Value), String> {
     use crate::sig::integrity;
 
     let settings = context
@@ -497,10 +499,14 @@ pub(super) async fn prove<D: Clone + Send + Sync + 'static>(
             continue;
         };
         let verified = integrity::decode_multikey(&multibase).and_then(|public_key| {
-            integrity::verify_object_integrity_proof(document, &proof, &public_key)
+            integrity::verified_by_integrity_proof(document, &proof, &public_key)
         });
         match verified {
-            Ok(()) => return Url::parse(&fetched.id).map_err(|error| error.to_string()),
+            Ok(covered) => {
+                return Url::parse(&fetched.id)
+                    .map(|sender| (sender, covered))
+                    .map_err(|error| error.to_string());
+            }
             Err(error) => why = error.to_string(),
         }
     }

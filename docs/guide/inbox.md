@@ -77,6 +77,9 @@ unauthenticated.
 5.  Failing a signature, an FEP-8b32 integrity proof on the activity
     authenticates it instead, with a key the actor lists in its
     `assertionMethod`, on the actor's origin, and has not revoked or let expire.
+    The activity is then read as the proof covers it, with the proof's own
+    `@context` rather than whatever the document adds after it, which the proof
+    does not sign.
 6.  The activity's `actor`, and its `id` when it has one, have to be on the
     sender's origin. A server vouches for its own actors, as Mastodon's rule
     has it, and for nobody else's.

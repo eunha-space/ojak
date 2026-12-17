@@ -35,6 +35,7 @@ struct Seen {
     forwarder: Option<String>,
     vouched_by: ojak::federation::VouchedBy,
     activity: Value,
+    vouched: Value,
 }
 
 #[derive(Default)]
@@ -79,6 +80,7 @@ fn record<T: ojak_vocab::json::ToJson>(
         forwarder: received.forwarder.as_ref().map(ToString::to_string),
         vouched_by: received.vouched_by,
         activity: received.activity.to_json(),
+        vouched: received.vouched.clone(),
     });
     Ok(())
 }
@@ -841,6 +843,59 @@ async fn an_integrity_proof_authenticates_an_unsigned_activity() {
     altered["object"] = json!(format!("https://{HOST}/ap/users/2"));
     altered["id"] = json!(format!("{bob}/follows/2"));
     assert_eq!(deliver(&federation, &store, unsigned(&altered)).await, 401);
+}
+
+/// What an integrity proof covers is what is read: a context added after
+/// the one the proof restates, unsigned, cannot give the signed terms
+/// another meaning (Mastodon 5.0.3's fix for `eddsa-jcs-2022`).
+#[tokio::test]
+async fn an_integrity_proof_is_read_as_it_covers_the_activity() {
+    use ojak::sig::integrity;
+
+    let remote = Remote::default();
+    let bob = serve_remote(remote.clone()).await;
+    let pem =
+        integrity::generate_ed25519_key(&mut rand_core::UnwrapErr(getrandom::SysRng)).unwrap();
+    let (seed, public) = integrity::parse_ed25519_key(&pem).unwrap();
+    *remote.multikey.lock().unwrap() = Some(integrity::encode_ed25519_multikey(&public));
+    let federation = federation(|b| b);
+    let store = App::default();
+
+    let mut follow = follow(&bob, 1);
+    follow["@context"] = json!(["https://www.w3.org/ns/activitystreams"]);
+    let mut activity = integrity::sign_object_integrity_proof(
+        &follow,
+        &format!("{bob}#ed25519-key"),
+        &seed,
+        chrono::Utc::now().timestamp(),
+    )
+    .unwrap();
+    // Added after signing: `object` would read as the activity's actor.
+    activity["@context"].as_array_mut().unwrap().push(json!({
+        "object": {"@id": "https://www.w3.org/ns/activitystreams#actor", "@type": "@id"}
+    }));
+    let (parts, body) = {
+        let parts = http::Request::post("/ap/inbox")
+            .header("host", HOST)
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        (parts, serde_json::to_vec(&activity).unwrap())
+    };
+    assert_eq!(deliver(&federation, &store, (parts, body)).await, 202);
+    let seen = store.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].vouched_by, ojak::federation::VouchedBy::Proof);
+    assert_eq!(
+        seen[0].activity["object"],
+        json!(format!("https://{HOST}/ap/users/1"))
+    );
+    assert_eq!(
+        seen[0].vouched["@context"],
+        json!(["https://www.w3.org/ns/activitystreams"])
+    );
+    assert!(seen[0].vouched.get("proof").is_none());
 }
 
 /// A key the application already holds is used without a fetch, and an
