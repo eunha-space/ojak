@@ -146,6 +146,7 @@
     border-radius: 0.5rem;
     border: 1px solid var(--border-strong);
     text-decoration: none;
+    white-space: nowrap;
     transition: background-color 120ms ease, border-color 120ms ease;
   }
   .btn:hover { background: var(--bg-sunken); }
@@ -155,6 +156,15 @@
     border-color: var(--btn-bg);
   }
   .btn-primary:hover { background: var(--btn-bg); opacity: 0.88; }
+
+  /* Too narrow for one row: two even columns rather than a ragged wrap. */
+  @media (max-width: 42rem) {
+    .actions { display: grid; grid-template-columns: 1fr 1fr; }
+    .btn { justify-content: center; padding-inline: 0.75rem; }
+  }
+  @media (max-width: 23rem) {
+    .actions { grid-template-columns: 1fr; }
+  }
 
   /* ---- install --------------------------------------------------------- */
 
@@ -264,7 +274,6 @@
     <div class="actions">
       <a class="btn btn-primary" href="/getting-started">Get started</a>
       <a class="btn" href="/intro">What is Ojak?</a>
-      <a class="btn" href="/guide/">Read the guide</a>
       <a class="btn" href="/api/ojak/index.html">API reference</a>
       <a class="btn" href="https://github.com/eunha-space/ojak">Source on GitHub</a>
     </div>
