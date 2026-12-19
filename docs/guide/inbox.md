@@ -38,6 +38,22 @@ The sender is authenticated, and is the only one trusted
 Before a listener sees anything, Ojak establishes one fact: which actor sent
 the activity. Everything the activity says about anyone else is a claim.
 
+~~~~ mermaid
+flowchart TD
+  accTitle: The path of an activity POSTed to an inbox
+  post([POST to an inbox]) --> bound[Bound the body<br/>and payload]
+  bound --> blocked[Ask the blocked hook]
+  blocked -- blocked --> refused([403, or 202 and dropped])
+  blocked --> auth[Authenticate the sender]
+  auth -- fails --> unauthenticated([401])
+  auth --> reduce[Keep what the sender vouches for]
+  reduce --> forward[Forward hook, if it is for our collections]
+  forward --> listener[Find its listener]
+  listener -- none, or seen before --> dropped([202])
+  listener -- with a queue --> enqueue[Queue it, answer 202] --> worker[InboxWorker runs the listener]
+  listener -- without --> run[Run the listener, answer 202]
+~~~~
+
 Authentication needs the signed-fetch settings described in
 [Serving](./serving.md#authorized-fetch-is-a-question-the-dispatcher-asks)
 (`.signed_fetch`), which hold the fetcher and the key cache. Without them no

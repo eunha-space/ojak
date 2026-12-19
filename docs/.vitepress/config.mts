@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { defineConfig } from "vitepress";
+import { mermaidDiagrams } from "./mermaid.mts";
 
 const repository = "https://github.com/eunha-space/ojak";
 const description = "A bridge between your application and the fediverse.";
@@ -34,6 +35,9 @@ export default defineConfig({
   lang: "en",
   cleanUrls: true,
   lastUpdated: true,
+  markdown: {
+    config: mermaidDiagrams,
+  },
   sitemap: {
     hostname: "https://ojak.dev",
     // The landing page is not a VitePress page, so it is added here.

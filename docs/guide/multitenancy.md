@@ -106,6 +106,28 @@ What is per tenant, and what is shared
 Each part of Ojak that holds state is either handed to it per tenant, or
 shared by the whole process on purpose.
 
+~~~~ mermaid
+flowchart TB
+  accTitle: What each tenant has and what the process shares
+  a([Request to a.example]) --> wrap
+  b([Request to b.example]) --> wrap
+  wrap[ojak_axum::wrap picks the tenant's D] --> federation[One Federation for every tenant]
+  federation --> ta
+  federation --> tb
+  subgraph ta [Tenant a.example, its D]
+    da[Database, inbox queue, Deliverer, fetcher]
+  end
+  subgraph tb [Tenant b.example, its D]
+    db[Database, inbox queue, Deliverer, fetcher]
+  end
+  subgraph shared [Shared by the process]
+    kv[(Key-value store,<br/>unless per tenant)]
+    limit[shared_limit]
+  end
+  ta -.-> shared
+  tb -.-> shared
+~~~~
+
 ### Per tenant
 
  -  *The inbox queue.*  `.inbox_queue(|data| …)` is asked for each request,

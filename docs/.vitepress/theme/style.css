@@ -1,0 +1,23 @@
+/* Mermaid diagrams (see ../mermaid.mts), coloured from the theme's own
+   colours so that they follow light and dark mode. */
+.mermaid-diagram {
+  --mermaid-background: var(--vp-c-bg);
+  --mermaid-mainBkg: var(--vp-c-bg-soft);
+  --mermaid-primaryBorderColor: var(--vp-c-brand-1);
+  --mermaid-nodeTextColor: var(--vp-c-text-1);
+  --mermaid-lineColor: var(--vp-c-text-2);
+  --mermaid-clusterBkg: var(--vp-c-default-soft);
+  --mermaid-clusterBorder: var(--vp-c-divider);
+  --mermaid-titleColor: var(--vp-c-text-1);
+  --mermaid-edgeLabelBackground: var(--vp-c-bg);
+  --mermaid-flowchartEdgeLabelColor: var(--vp-c-text-2);
+  --mermaid-dropShadow: none;
+  margin: 24px 0;
+  overflow-x: auto;
+}
+
+.mermaid-diagram svg {
+  display: block;
+  margin: 0 auto;
+  height: auto;
+}

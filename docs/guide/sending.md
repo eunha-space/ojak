@@ -43,6 +43,20 @@ blind addressing covered by a document proof or signature because removing
 it would invalidate the signature. Ojak signs the HTTP request with the
 application's key. The application adds document proofs itself.
 
+~~~~ mermaid
+flowchart TD
+  accTitle: How a Deliverer sends an activity
+  app([Your application]) -- send or send_batch --> deliverer[Deliverer]
+  deliverer -- one job per inbox --> queue[(Queue)]
+  queue -- claimed when due --> loop["run_until(stop)"]
+  loop --> post[POST, signed with a key from SenderKeys]
+  loop -- breaker open --> retry
+  post -- 2xx --> delivered([Delivered])
+  post -- network error, 408, 429, 5xx --> retry[Wait out the backoff or Retry-After]
+  post -- other 4xx, or out of attempts --> failed([Given up, on_failure])
+  retry -.-> queue
+~~~~
+
 Delivery:
 
  -  removes duplicate inboxes;

@@ -31,6 +31,22 @@ provides:
 Which signature scheme each host accepts is remembered in memory, by the
 fetcher and the deliverer.
 
+~~~~ mermaid
+flowchart TB
+  accTitle: What your application owns and what Ojak keeps
+  peers([Other servers]) <-- ActivityPub --> ojak[Ojak]
+  ojak -- asks for facts,<br/>hands over changes --> callbacks
+  ojak --> kv
+  ojak --> queue
+  subgraph app [Your application]
+    callbacks[Dispatchers<br/>and listeners] <--> data[(Accounts, posts,<br/>followers)]
+  end
+  subgraph stores [Ojak's state, in stores you provide]
+    kv[(KvStore: seen IDs,<br/>keys, caches)]
+    queue[(Queue: deliveries,<br/>incoming activities)]
+  end
+~~~~
+
 
 Stores and queues
 -----------------
