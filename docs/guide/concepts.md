@@ -41,7 +41,7 @@ flowchart TB
   subgraph app [Your application]
     callbacks[Dispatchers<br/>and listeners] <--> data[(Accounts, posts,<br/>followers)]
   end
-  subgraph stores [Ojak's state, in stores you provide]
+  subgraph stores [Ojak's state]
     kv[(KvStore: seen IDs,<br/>keys, caches)]
     queue[(Queue: deliveries,<br/>incoming activities)]
   end

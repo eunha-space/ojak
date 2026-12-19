@@ -2,11 +2,11 @@
    colours so that they follow light and dark mode. */
 .mermaid-diagram {
   --mermaid-background: var(--vp-c-bg);
-  --mermaid-mainBkg: var(--vp-c-bg-soft);
+  --mermaid-mainBkg: var(--vp-c-bg);
   --mermaid-primaryBorderColor: var(--vp-c-brand-1);
   --mermaid-nodeTextColor: var(--vp-c-text-1);
   --mermaid-lineColor: var(--vp-c-text-2);
-  --mermaid-clusterBkg: var(--vp-c-default-soft);
+  --mermaid-clusterBkg: var(--vp-c-bg-soft);
   --mermaid-clusterBorder: var(--vp-c-divider);
   --mermaid-titleColor: var(--vp-c-text-1);
   --mermaid-edgeLabelBackground: var(--vp-c-bg);
@@ -20,4 +20,11 @@
   display: block;
   margin: 0 auto;
   height: auto;
+}
+
+/* Mermaid gives each subgraph a colour of its own, written into the SVG, which
+   would stay light in dark mode; a style outranks it. */
+.mermaid-diagram .cluster > rect {
+  fill: var(--mermaid-clusterBkg);
+  stroke: var(--mermaid-clusterBorder);
 }
