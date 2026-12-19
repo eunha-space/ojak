@@ -38,9 +38,7 @@ flowchart TB
   ojak -- asks for facts,<br/>hands over changes --> callbacks
   ojak --> kv
   ojak --> queue
-  subgraph app [Your application]
-    callbacks[Dispatchers<br/>and listeners] <--> data[(Accounts, posts,<br/>followers)]
-  end
+  callbacks[Your dispatchers<br/>and listeners] <--> data[(Your accounts,<br/>posts, followers)]
   subgraph stores [Ojak's state]
     kv[(KvStore: seen IDs,<br/>keys, caches)]
     queue[(Queue: deliveries,<br/>incoming activities)]
