@@ -225,16 +225,44 @@ Nothing embedded is trusted that the sender cannot vouch for
 An activity may embed its `object`, and the object may claim an `id` and an
 author, in `attributedTo` or `actor`. Ojak keeps an embedded object only when
 its `id` is on the sender's origin and every author it names is too. Anything
-else is reduced to its `id` before a listener sees it, so the listener fetches
-it from where the id says it lives, with the fetcher, which establishes it the
-same way. One with no `id` that names someone else as its author is dropped.
-An `Announce` of someone else's post, the ordinary case, arrives as a
-reference.
+else is reduced to a reference before a listener sees it, so the listener
+fetches it from where the id says it lives, with the fetcher, which
+establishes it the same way. One with no `id` that names someone else as its
+author is dropped, key and all. An `Announce` of someone else's post, the
+ordinary case, arrives as a reference.
+
+The activity's `object` is reduced to its bare `id`. Anywhere else, an object
+is reduced to a typed reference, its `id` and `type` (or `@id` and `@type`,
+as the sender spelled them) and nothing else, since its `type` says what the
+reference means there: a remote post's `tag` that names a
+`FeaturedCollection` on another server, as Mastodon 5.0's
+`Create#process_tagged_collection` reads it, still says so, and so does a
+foreign `Mention` with an `id`. What else such an object said, its `name`,
+its `content`, is gone with it.
+
+A custom emoji, an `Emoji` (or `toot:Emoji`, or its IRI), is kept whole,
+`name`, `icon` and all, whatever host its `id` is on, though what it embeds
+is still held to the rule. An emoji tag asserts nothing about another
+origin: Mastodon files a remote emoji under the sending account's domain,
+by its shortcode (`ActivityPub::Parser::CustomEmojiParser`), not under its
+id's host. Akkoma writes an emoji's `id` as its image URL, which for an
+emoji it has from another server is on that server; reduced, its reactions
+and its posts' emoji would lose their pictures.
+
+Every member of the activity is held to this, not only its `object`: a
+`target`, `origin`, `instrument`, `result`, `inReplyTo` or `context`
+embedded on another origin is the sender's word no more than an `object`
+is. The activity's `@context`, and the `proof` and `signature` already
+checked as they came, are left alone. The `actor` has been authenticated as
+the sender's by then, so it is kept, and only what it embeds is reduced. An
+IRI is never changed, so an `Add` to the sender's own featured collection, a
+`Move` naming its `target` account elsewhere by IRI, or an `Accept` whose
+`result` is the sender's own quote stamp arrives as it was sent.
 
 What a kept object embeds is held to the same rule in turn, at every level:
 an `Announce` whose object is a `Create` with no `id` cannot pass on the
 `Create`'s object as the sender's word when its `id` is on another origin.
-Below eight levels of embedding, every object is reduced to its `id`, or
+Below eight levels of embedding, every object is reduced to a reference, or
 dropped when it has none.
 
 Rules that need the application's data stay the listener's: that an `Undo`

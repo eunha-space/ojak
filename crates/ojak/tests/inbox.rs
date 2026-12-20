@@ -517,7 +517,8 @@ async fn an_embedded_object_from_elsewhere_arrives_as_a_reference() {
 
 /// What an object the sender vouches for embeds is held to the same rule:
 /// a post of bob's own cannot carry one of eve's as his word, however deep
-/// (Fedify's GHSA-r388-57j3-5fgp).
+/// (Fedify's GHSA-r388-57j3-5fgp). Below the activity's `object` it stays a
+/// reference with its `type`.
 #[tokio::test]
 async fn an_object_embedded_in_a_kept_one_from_elsewhere_arrives_as_a_reference() {
     let bob = serve_remote(Remote::default()).await;
@@ -554,14 +555,10 @@ async fn an_object_embedded_in_a_kept_one_from_elsewhere_arrives_as_a_reference(
     );
     let seen = store.seen();
     assert_eq!(seen[0].activity["object"]["content"], "bob's own");
-    assert_eq!(
-        seen[0].activity["object"]["inReplyTo"],
-        "https://elsewhere.test/notes/1"
-    );
-    assert_eq!(
-        seen[0].vouched["object"]["inReplyTo"],
-        "https://elsewhere.test/notes/1"
-    );
+    // A typed reference, without what eve was made to say.
+    let reference = json!({"id": "https://elsewhere.test/notes/1", "type": "Note"});
+    assert_eq!(seen[0].activity["object"]["inReplyTo"], reference);
+    assert_eq!(seen[0].vouched["object"]["inReplyTo"], reference);
 }
 
 /// With a store for each application's data, what one has seen is

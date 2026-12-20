@@ -114,9 +114,17 @@ Delivery:
     does, so that a slow inbox refusing the first scheme cannot hold a slot
     for two requests' timeouts.  An attempt past it is
     `DeliveryError::TimedOut` and retried as a timeout is.
-    `DelivererConfig::attempt_timeout` sets it; keep it well under
-    `DelivererConfig::lease`, or a delivery still being sent is claimed again
-    and may be sent twice;
+    `DelivererConfig::attempt_timeout` sets it;
+ -  keeps each delivery inside its lease, so that it is not claimed again
+    while it is still being sent, and sent twice.  A portable inbox's
+    gateways are each given `attempt_timeout`, but all of them together, and
+    the waits for a slot before each, get no more than
+    `DelivererConfig::job_budget`: the lease less a fifth of it, and no more
+    than a minute, four minutes of the default five.  A delivery out of it
+    with gateways left untried is `DeliveryError::TimedOut`, and retried.  An
+    `attempt_timeout` longer than the budget is cut to it;
+    `DelivererConfig::validate` says so, for an application to check its
+    configuration when it reads it;
  -  returns typed errors, so whether a failure is worth retrying is a
     variant, not a substring of a message.
 
@@ -308,8 +316,11 @@ handle and the actor it names.  A `410 Gone` comes back as an error with that
 status, which says the handle is gone from its host.  `Fetcher::confirm` also
 requires the actor named to be the one you expected, as Mastodon checks an
 actor's handle before believing it, and reads a `subject` by its first two
-parts, as Mastodon does there.  `resolve_with` and `confirm_with` do
-the same with a lookup of your own.  An onion service is asked over `http`,
+parts, as Mastodon does there.  Each has one deadline for the whole of it, the
+redirected handle's query included, as every other `Fetcher` call does, so
+a handle that redirects does not get twice as long.  `resolve_with` and
+`confirm_with` do the same with a lookup of your own, under no deadline but
+the one the lookup keeps.  An onion service is asked over `http`,
 and `Fetcher::with_plain_http_webfinger` asks every host so, for tests whose
 servers cannot serve `https`.
 

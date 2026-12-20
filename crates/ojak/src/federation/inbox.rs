@@ -274,29 +274,107 @@ fn ids(value: Option<&Value>) -> Vec<&str> {
     }
 }
 
-/// How deep in an activity's `object` embedded objects are kept: one nested
+/// How deep in an activity's members embedded objects are kept: one nested
 /// deeper is reduced to its `id`, or dropped when it has none. Nothing the
 /// fediverse sends needs more than a few levels.
 const MAX_EMBEDDED_DEPTH: usize = 8;
 
+/// The members of an activity [`reduce`] leaves as they are: its context,
+/// and the proofs and signature that were checked as they came, or that it
+/// is read without.
+const NOT_REDUCED: [&str; 5] = [
+    "@context",
+    "proof",
+    "signature",
+    "https://w3id.org/security#proof",
+    "https://w3id.org/security#signature",
+];
+
 /// Reduce what the activity embeds to what `sender` can vouch for: an object
 /// whose `id`, or any author it names, is on another origin is replaced by
-/// its `id`, for the listener to fetch from its owner; one with no `id` that
-/// names such an author is dropped. What a kept object embeds is held to the
-/// same rule, however deep, so that an object the sender can vouch for
-/// cannot carry one it cannot: an `Announce` of an `id`-less `Create` does
-/// not pass on the `Create`'s object as the sender's word.
+/// a reference to it, for the listener to fetch from its owner; one with no
+/// `id` that names such an author is dropped, key and all. What a kept
+/// object embeds is held to the same rule, however deep, so that an object
+/// the sender can vouch for cannot carry one it cannot: an `Announce` of an
+/// `id`-less `Create` does not pass on the `Create`'s object as the sender's
+/// word.
+///
+/// The activity's `object` is replaced by its bare `id`, as it always has
+/// been. Anywhere else an object is replaced by a typed reference, its `id`
+/// and `type` and nothing else, since what it is decides what a reference
+/// means there: a `FeaturedCollection` in a post's `tag` is a collection the
+/// post is in (Mastodon's `Create#process_tagged_collection`), and an
+/// `Emoji` or `Mention` is read by its `type` too.
+///
+/// Every member of the activity is held to it, not only its `object`: a
+/// `target`, `origin`, `instrument`, `result`, `inReplyTo` or `context`
+/// embedded on another origin is the sender's word no more than an `object`
+/// is. The `actor` has been authenticated as the sender's by then, so it is
+/// kept, and only what it embeds, or another actor beside it on another
+/// origin, is reduced. A string, an IRI, is never changed.
 pub(super) fn reduce(activity: &mut Value, sender: &Url) {
-    if let Some(object) = activity.get_mut("object") {
-        reduce_value(object, sender, 1);
-    }
+    let Some(members) = activity.as_object_mut() else {
+        return;
+    };
+    members.retain(|key, member| {
+        if NOT_REDUCED.contains(&key.as_str()) || !(member.is_object() || member.is_array()) {
+            return true;
+        }
+        let reference = if key == "object" {
+            Reference::Bare
+        } else {
+            Reference::Typed
+        };
+        reduce_value(member, sender, 1, reference);
+        !member.is_null()
+    });
 }
 
-fn reduce_value(value: &mut Value, sender: &Url, depth: usize) {
+/// What an object the sender cannot vouch for is replaced by.
+#[derive(Clone, Copy)]
+enum Reference {
+    /// Its `id`, as a string.
+    Bare,
+    /// An object with its `id` and `type` and nothing else, in the spelling
+    /// it came in (`@id` and `@type`, for a sender that spells keywords
+    /// out).
+    Typed,
+}
+
+/// The members a typed reference keeps.
+const REFERENCE_MEMBERS: [&str; 4] = ["id", "@id", "type", "@type"];
+
+/// The ways a custom emoji's `type` is written: compacted, with Mastodon's
+/// prefix, and as its IRI.
+const EMOJI_TYPES: [&str; 3] = ["Emoji", "toot:Emoji", "http://joinmastodon.org/ns#Emoji"];
+
+/// Whether `object` is a custom emoji, whose `id` may be on any host.
+///
+/// An emoji tag asserts nothing about the origin its `id` is on: Mastodon
+/// files a remote emoji under the sending account's domain, by its shortcode
+/// (`ActivityPub::Parser::CustomEmojiParser`, `Create#process_emoji`), not
+/// under its id's host, and Akkoma writes an emoji's `id` as its image URL,
+/// which for an emoji it has from another server is on that server. Reduced
+/// to a reference, such an emoji would lose its `icon`, and the post or
+/// reaction it draws would lose it with it. It is kept whole, and what it
+/// embeds is still held to the rule.
+fn is_emoji(object: &serde_json::Map<String, Value>) -> bool {
+    ["type", "@type"]
+        .iter()
+        .filter_map(|key| object.get(*key))
+        .flat_map(|kind| match kind {
+            Value::String(kind) => vec![kind.as_str()],
+            Value::Array(kinds) => kinds.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        })
+        .any(|kind| EMOJI_TYPES.contains(&kind))
+}
+
+fn reduce_value(value: &mut Value, sender: &Url, depth: usize, reference: Reference) {
     match value {
         Value::Array(items) => {
             for item in items.iter_mut() {
-                reduce_value(item, sender, depth);
+                reduce_value(item, sender, depth, reference);
             }
             items.retain(|item| !item.is_null());
         }
@@ -312,8 +390,23 @@ fn reduce_value(value: &mut Value, sender: &Url, depth: usize) {
                 .iter()
                 .find_map(|key| object.get(*key).and_then(Value::as_str));
             match id {
-                Some(id) if too_deep || !(authors_vouched && same_origin(id, sender.as_str())) => {
-                    *value = Value::String(id.to_owned());
+                Some(id)
+                    if too_deep
+                        || !(authors_vouched
+                            && (is_emoji(object) || same_origin(id, sender.as_str()))) =>
+                {
+                    match reference {
+                        Reference::Bare => *value = Value::String(id.to_owned()),
+                        Reference::Typed => {
+                            object.retain(|key, member| {
+                                REFERENCE_MEMBERS.contains(&key.as_str())
+                                    && (member.is_string()
+                                        || member.as_array().is_some_and(|items| {
+                                            items.iter().all(Value::is_string)
+                                        }))
+                            });
+                        }
+                    }
                 }
                 None if too_deep || !authors_vouched => *value = Value::Null,
                 _ => {
@@ -323,7 +416,7 @@ fn reduce_value(value: &mut Value, sender: &Url, depth: usize) {
                         if key == "@context" || !(member.is_object() || member.is_array()) {
                             return true;
                         }
-                        reduce_value(member, sender, depth + 1);
+                        reduce_value(member, sender, depth + 1, Reference::Typed);
                         !member.is_null()
                     });
                 }
@@ -910,7 +1003,17 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
     )
     .await
     {
-        Ok(Ok(())) => {}
+        // Each embedded portable object is read as its own proof covers it,
+        // as the activity is read as its proof covers it: what was added to
+        // one after it was signed, such as a context that gives its terms
+        // another meaning, is not read. Its proofs stay, so that what is kept
+        // of it still verifies.
+        Ok(Ok(embedded)) if embedded.is_empty() => {}
+        Ok(Ok(embedded)) => {
+            let mut covered = proven.take().unwrap_or_else(|| document.clone());
+            crate::portable::read_as_covered(&mut covered, embedded);
+            proven = Some(covered);
+        }
         Ok(Err(reason)) => return status(StatusCode::UNAUTHORIZED, &reason),
         Err(_) => {
             return status(
@@ -1488,7 +1591,7 @@ mod tests {
         reduce(&mut activity, &sender());
         assert_eq!(
             activity["object"]["object"],
-            "https://victim.example/notes/1"
+            json!({"id": "https://victim.example/notes/1", "type": "Note"})
         );
 
         // The same, with an id on the sender's origin, and deeper, in an
@@ -1518,10 +1621,13 @@ mod tests {
         let object = &activity["object"];
         assert_eq!(
             object["attachment"][0]["inReplyTo"],
-            "https://victim.example/notes/2"
+            json!({"@id": "https://victim.example/notes/2"})
         );
         assert_eq!(object["quote"]["id"], "https://a.example/notes/0");
-        assert_eq!(object["quote"]["quote"], "https://victim.example/notes/3");
+        assert_eq!(
+            object["quote"]["quote"],
+            json!({"id": "https://victim.example/notes/3"})
+        );
 
         // An embedded object with no id that names an author elsewhere is
         // dropped, key and all, or from its array.
@@ -1595,7 +1701,234 @@ mod tests {
             level = next;
             depth += 1;
         }
-        assert!(level.is_string(), "{level}");
+        // The level past the bound is a reference, with nothing it embeds.
+        assert_eq!(
+            level.as_object().map(|level| level.len()),
+            Some(1),
+            "{level}"
+        );
         assert_eq!(depth, MAX_EMBEDDED_DEPTH + 1);
+    }
+
+    /// Below the activity's `object`, what the sender cannot vouch for stays
+    /// a typed reference, its `id` and `type`, since its `type` says what
+    /// the reference means: a collection a post is tagged with, an emoji, a
+    /// mention.
+    #[test]
+    fn a_reference_below_the_object_keeps_its_type() {
+        let mut activity = json!({
+            "type": "Create",
+            "actor": "https://a.example/users/alice",
+            "object": {
+                "id": "https://a.example/notes/7",
+                "type": "Note",
+                "attributedTo": "https://a.example/users/alice",
+                "tag": [
+                    {
+                        "type": "FeaturedCollection",
+                        "id": "https://b.example/users/bob/collections/7",
+                        "name": "forged",
+                        "totalItems": 99
+                    },
+                    {
+                        "id": "https://b.example/emojis/2",
+                        "type": "Emoji",
+                        "name": ":blob:",
+                        "icon": {"type": "Image", "url": "https://b.example/blob.png"}
+                    },
+                    {
+                        "@id": "https://b.example/users/bob",
+                        "@type": ["Mention"],
+                        "name": "@bob@b.example"
+                    }
+                ]
+            }
+        });
+        reduce(&mut activity, &sender());
+        assert_eq!(
+            activity["object"]["tag"],
+            json!([
+                {"type": "FeaturedCollection", "id": "https://b.example/users/bob/collections/7"},
+                {
+                    "id": "https://b.example/emojis/2",
+                    "type": "Emoji",
+                    "name": ":blob:",
+                    "icon": {"type": "Image", "url": "https://b.example/blob.png"}
+                },
+                {"@id": "https://b.example/users/bob", "@type": ["Mention"]}
+            ])
+        );
+        // The activity's own `object` is still reduced to its bare id.
+        let mut activity = json!({
+            "type": "Announce",
+            "object": {"id": "https://b.example/notes/8", "type": "Note", "content": "forged"}
+        });
+        reduce(&mut activity, &sender());
+        assert_eq!(activity["object"], "https://b.example/notes/8");
+    }
+
+    /// A custom emoji is kept whole whatever host its `id` is on, in a
+    /// post's `tag` and in a reaction's, since Mastodon files it under the
+    /// sender's domain and Akkoma names it by its image's URL; what it embeds
+    /// is still held to the rule.
+    #[test]
+    fn an_emoji_from_elsewhere_keeps_its_icon() {
+        let emoji = |kind: &str| {
+            json!({
+                "id": "https://c.example/emoji/blob.png",
+                "type": kind,
+                "name": ":blob:",
+                "updated": "2026-01-01T00:00:00Z",
+                "icon": {"type": "Image", "url": "https://c.example/emoji/blob.png"}
+            })
+        };
+        for kind in ["Emoji", "toot:Emoji", "http://joinmastodon.org/ns#Emoji"] {
+            // In a post's tag.
+            let mut activity = json!({
+                "type": "Create",
+                "actor": "https://a.example/users/alice",
+                "object": {
+                    "id": "https://a.example/notes/13",
+                    "type": "Note",
+                    "attributedTo": "https://a.example/users/alice",
+                    "content": ":blob:",
+                    "tag": [emoji(kind)]
+                }
+            });
+            reduce(&mut activity, &sender());
+            assert_eq!(activity["object"]["tag"], json!([emoji(kind)]), "{kind}");
+
+            // In a reaction's, as Akkoma and Misskey send one.
+            for reaction in ["EmojiReact", "Like"] {
+                let mut activity = json!({
+                    "id": "https://a.example/reactions/1",
+                    "type": reaction,
+                    "actor": "https://a.example/users/alice",
+                    "object": "https://b.example/notes/1",
+                    "content": ":blob:",
+                    "tag": [emoji(kind)]
+                });
+                reduce(&mut activity, &sender());
+                assert_eq!(activity["tag"], json!([emoji(kind)]), "{reaction} {kind}");
+            }
+        }
+
+        // What it embeds is still held to the rule.
+        let mut forged = emoji("Emoji");
+        forged["icon"] = json!({
+            "id": "https://victim.example/media/1",
+            "type": "Image",
+            "url": "https://victim.example/media/1.png"
+        });
+        let mut activity = json!({"type": "EmojiReact", "tag": forged});
+        reduce(&mut activity, &sender());
+        assert_eq!(
+            activity["tag"]["icon"],
+            json!({"id": "https://victim.example/media/1", "type": "Image"})
+        );
+    }
+
+    /// Every member of the activity is held to the rule, not only its
+    /// `object`: `target`, `origin`, `instrument`, `result`, `inReplyTo`,
+    /// `context`, and what the `actor` embeds.
+    #[test]
+    fn every_member_of_the_activity_is_reduced() {
+        let forged = |id: &str| json!({"id": id, "type": "Note", "content": "forged"});
+        let mut activity = json!({
+            "@context": ["https://www.w3.org/ns/activitystreams", {"x": "https://victim.example/ns#x"}],
+            "type": "Add",
+            "actor": {
+                "id": "https://a.example/users/alice",
+                "type": "Person",
+                "featured": forged("https://victim.example/notes/9")
+            },
+            "object": "https://a.example/notes/1",
+            "target": forged("https://victim.example/collections/1"),
+            "origin": forged("https://victim.example/notes/10"),
+            "instrument": [forged("https://victim.example/notes/11")],
+            "result": {"type": "Note", "attributedTo": "https://victim.example/users/eve"},
+            "inReplyTo": forged("https://victim.example/notes/12"),
+            "context": forged("https://victim.example/contexts/1"),
+            "proof": {"type": "DataIntegrityProof", "verificationMethod": "https://victim.example/k"},
+            "signature": {"type": "RsaSignature2017", "creator": "https://victim.example/k"}
+        });
+        let untouched =
+            ["@context", "proof", "signature", "object"].map(|key| (key, activity[key].clone()));
+        reduce(&mut activity, &sender());
+        assert_eq!(
+            activity["actor"],
+            json!({
+                "id": "https://a.example/users/alice",
+                "type": "Person",
+                "featured": {"id": "https://victim.example/notes/9", "type": "Note"}
+            })
+        );
+        for (key, id) in [
+            ("target", "https://victim.example/collections/1"),
+            ("origin", "https://victim.example/notes/10"),
+            ("inReplyTo", "https://victim.example/notes/12"),
+            ("context", "https://victim.example/contexts/1"),
+        ] {
+            assert_eq!(activity[key], json!({"id": id, "type": "Note"}), "{key}");
+        }
+        assert_eq!(
+            activity["instrument"],
+            json!([{"id": "https://victim.example/notes/11", "type": "Note"}])
+        );
+        assert!(activity.get("result").is_none());
+        for (key, value) in untouched {
+            assert_eq!(activity[key], value, "{key}");
+        }
+    }
+
+    /// What every member is held to leaves the sender's own alone: an `Add`
+    /// to its featured collection, a `Move` to an account elsewhere named by
+    /// its IRI, a `QuoteRequest`'s own post and an `Accept`'s own stamp.
+    #[test]
+    fn what_the_sender_names_of_its_own_is_kept_in_every_member() {
+        for activity in [
+            json!({
+                "type": "Add",
+                "actor": "https://a.example/users/alice",
+                "object": "https://a.example/notes/1",
+                "target": {
+                    "id": "https://a.example/users/alice/collections/featured",
+                    "type": "OrderedCollection"
+                }
+            }),
+            json!({
+                "type": "Move",
+                "actor": "https://a.example/users/alice",
+                "object": "https://a.example/users/alice",
+                "target": "https://b.example/users/alice"
+            }),
+            json!({
+                "type": "QuoteRequest",
+                "actor": "https://a.example/users/alice",
+                "object": "https://b.example/notes/1",
+                "instrument": {
+                    "id": "https://a.example/notes/2",
+                    "type": "Note",
+                    "attributedTo": "https://a.example/users/alice",
+                    "quote": "https://b.example/notes/1"
+                }
+            }),
+            json!({
+                "type": "Accept",
+                "actor": "https://a.example/users/alice",
+                "object": "https://b.example/requests/1",
+                "result": {
+                    "id": "https://a.example/stamps/1",
+                    "type": "QuoteAuthorization",
+                    "attributedTo": "https://a.example/users/alice",
+                    "interactingObject": "https://b.example/notes/2",
+                    "interactionTarget": "https://a.example/notes/1"
+                }
+            }),
+        ] {
+            let mut reduced = activity.clone();
+            reduce(&mut reduced, &sender());
+            assert_eq!(reduced, activity);
+        }
     }
 }

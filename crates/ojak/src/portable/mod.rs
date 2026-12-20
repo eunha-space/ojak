@@ -149,9 +149,7 @@ pub async fn verified_by(
     did: &str,
     resolver: Option<&dyn DidResolver>,
 ) -> Result<Value, PortableError> {
-    verify_document(document, did, resolver, false)
-        .await
-        .map(|covered| covered.unwrap_or_else(|| document.clone()))
+    verify_document(document, did, resolver, false).await
 }
 
 /// The most proofs on one document that are tried: each costs a
@@ -159,14 +157,15 @@ pub async fn verified_by(
 /// comes from anyone who can reach an inbox.
 pub(crate) const MAX_PROOFS: usize = 8;
 
-/// What the proof by `did` covers, for a top-level document; `None` for an
-/// `embedded` one, which is verified as it stands inside its container.
+/// What the proof by `did` covers, for a top-level document or, `embedded`,
+/// for one verified as it stands inside its container, which keeps a legacy
+/// Linked Data `signature` as part of what was signed.
 async fn verify_document(
     document: &Value,
     did: &str,
     resolver: Option<&dyn DidResolver>,
     embedded: bool,
-) -> Result<Option<Value>, PortableError> {
+) -> Result<Value, PortableError> {
     let mut last = PortableError::NoProof;
     for (proof, _, method) in integrity::integrity_proofs(document, chrono::Utc::now().timestamp())
         .into_iter()
@@ -190,9 +189,9 @@ async fn verify_document(
             }
         };
         let result = if embedded {
-            integrity::verify_embedded_integrity_proof(document, &proof, &key).map(|()| None)
+            integrity::verified_by_embedded_integrity_proof(document, &proof, &key)
         } else {
-            integrity::verified_by_integrity_proof(document, &proof, &key).map(Some)
+            integrity::verified_by_integrity_proof(document, &proof, &key)
         };
         match result {
             Ok(covered) => return Ok(covered),
@@ -202,19 +201,34 @@ async fn verify_document(
     Err(last)
 }
 
-/// Verify the proof of every embedded portable document independently.
+/// A portable document embedded in another, verified: where it is, as a
+/// JSON Pointer, and what to read there instead.
+#[derive(Debug)]
+pub(crate) struct Covered {
+    pointer: String,
+    covered: Value,
+}
+
+/// Verify the proof of every embedded portable document independently, and
+/// return each as its proof covers it, with its proofs as they came
+/// ([`Verified::with_proofs_of`]), for [`read_as_covered`] to put in place
+/// of what came.
 pub(crate) async fn verify_embedded(
     document: &Value,
     root_did: Option<&str>,
     resolver: Option<&dyn DidResolver>,
-) -> Result<(), String> {
-    let mut pending = vec![(document, false, None)];
+) -> Result<Vec<Covered>, String> {
+    let mut pending = vec![(document, String::new(), false, None)];
     let mut verified = 0;
-    while let Some((value, embedded, key_owner)) = pending.pop() {
+    let mut covered = Vec::new();
+    while let Some((value, pointer, embedded, key_owner)) = pending.pop() {
         match value {
-            Value::Array(values) => {
-                pending.extend(values.iter().map(|value| (value, true, key_owner)))
-            }
+            Value::Array(values) => pending.extend(
+                values
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| (value, format!("{pointer}/{index}"), true, key_owner)),
+            ),
             Value::Object(members) => {
                 let mut owner = None;
                 for name in ["id", "@id"] {
@@ -235,10 +249,17 @@ pub(crate) async fn verify_embedded(
                         if verified > 32 {
                             return Err("too many embedded portable proofs".into());
                         }
-                        verify_document(value, uri.did(), resolver, true)
+                        let read = verify_document(value, uri.did(), resolver, true)
                             .await
-                            .map(drop)
                             .map_err(|error| format!("embedded proof: {error}"))?;
+                        covered.push(Covered {
+                            pointer: pointer.clone(),
+                            covered: Verified {
+                                id: uri.clone(),
+                                covered: read,
+                            }
+                            .with_proofs_of(value),
+                        });
                     }
                     if embedded || root_did == Some(uri.did()) {
                         owner = Some(id);
@@ -251,13 +272,28 @@ pub(crate) async fn verify_embedded(
                     let key_owner = matches!(name.as_str(), "publicKey" | "assertionMethod")
                         .then_some(owner)
                         .flatten();
-                    pending.push((child, true, key_owner));
+                    let escaped = name.replace('~', "~0").replace('/', "~1");
+                    pending.push((child, format!("{pointer}/{escaped}"), true, key_owner));
                 }
             }
             _ => {}
         }
     }
-    Ok(())
+    Ok(covered)
+}
+
+/// Put each embedded portable document [`verify_embedded`] found in
+/// `document` in place as its proof covers it, outermost first, so that one
+/// embedded in another is put in place within it. One whose place
+/// `document` does not have, such as a member of the proof a top-level
+/// document is read without, is passed over.
+pub(crate) fn read_as_covered(document: &mut Value, mut embedded: Vec<Covered>) {
+    embedded.sort_by_key(|covered| covered.pointer.matches('/').count());
+    for Covered { pointer, covered } in embedded {
+        if let Some(place) = document.pointer_mut(&pointer) {
+            *place = covered;
+        }
+    }
 }
 
 /// Verify a portable document: its `id` is an `ap` URI, a proof by the

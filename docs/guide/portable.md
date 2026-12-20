@@ -186,7 +186,13 @@ Ojak checks up to 32 embedded documents, tries up to eight usable proofs
 per document, and allows five seconds for the embedded checks. Keys
 published inline by their verified owner are covered by the owner's proof.
 An embedded portable document that fails verification causes a 401 before
-forwarding or dispatch.
+forwarding or dispatch. One that verifies is read as its own proof covers it,
+as the activity is: with the proof's own `@context` when the proof restates
+one, so that a context added after it was signed, which could give its terms
+another meaning, never reaches a listener. Its proofs stay, so that what the
+application keeps of it still verifies, as `Verified::with_proofs_of` keeps a
+fetched object's. An activity taken on a server's Linked Data signature is
+read as that signature covers it instead, embedded documents and all.
 
 An activity from an `https` actor may arrive at a portable inbox, and is
 authenticated as it would be anywhere else.

@@ -566,11 +566,83 @@ pub struct DelivererConfig {
     /// [`DeliveryError::TimedOut`] and retried as a timeout is: thirty
     /// seconds unless given, as Fedify gives it.
     ///
-    /// Each of a portable inbox's gateways is given its own. Keep it well
-    /// under [`lease`](Self::lease): a delivery still being sent when its
-    /// lease lapses is claimed again, and may be sent twice.
+    /// Each of a portable inbox's gateways is given its own, but all of
+    /// them together, and the waits for a slot before each, get no more than
+    /// [`job_budget`](Self::job_budget), which keeps them inside the lease:
+    /// a delivery still being sent when its lease lapses is claimed again,
+    /// and may be sent twice. One longer than the budget is cut to it;
+    /// [`validate`](Self::validate) says so.
     pub attempt_timeout: Duration,
 }
+
+/// The part of a lease kept back from sending, for recording how the
+/// delivery went: a fifth of it, and no more than a minute.
+const LEASE_MARGIN: Duration = Duration::from_secs(60);
+
+impl DelivererConfig {
+    /// How long one claimed delivery may spend being sent, from when it was
+    /// claimed, every gateway of a portable inbox together: the
+    /// [`lease`](Self::lease), less a fifth of it, and no more than a
+    /// minute, kept back for recording how it went. Four minutes of the
+    /// default five.
+    ///
+    /// A delivery out of it before every gateway has been tried is given up
+    /// on for now as [`DeliveryError::TimedOut`], and retried as a timeout
+    /// is.
+    #[must_use]
+    pub fn job_budget(&self) -> Duration {
+        self.lease - (self.lease / 5).min(LEASE_MARGIN)
+    }
+
+    /// The [`attempt_timeout`](Self::attempt_timeout) each attempt is given:
+    /// no longer than [`job_budget`](Self::job_budget).
+    #[must_use]
+    pub fn effective_attempt_timeout(&self) -> Duration {
+        self.attempt_timeout.min(self.job_budget())
+    }
+
+    /// Whether this configuration holds together: an
+    /// [`attempt_timeout`](Self::attempt_timeout) longer than the
+    /// [`job_budget`](Self::job_budget) the lease leaves, or of zero, is not
+    /// what it says, since an attempt is cut to the budget. A [`Deliverer`]
+    /// takes any configuration; an application checks its own with this
+    /// when it reads it.
+    ///
+    /// # Errors
+    ///
+    /// When it does not, saying why.
+    pub fn validate(&self) -> Result<(), InvalidConfig> {
+        if self.attempt_timeout.is_zero() {
+            return Err(InvalidConfig("attempt_timeout is zero".into()));
+        }
+        let budget = self.job_budget();
+        if self.attempt_timeout > budget {
+            return Err(InvalidConfig(format!(
+                "attempt_timeout ({:.1}s) is longer than the {:.1}s a lease of \
+                 {:.1}s leaves for sending; it is cut to {:.1}s, so lengthen \
+                 the lease or shorten attempt_timeout",
+                self.attempt_timeout.as_secs_f64(),
+                budget.as_secs_f64(),
+                self.lease.as_secs_f64(),
+                budget.as_secs_f64(),
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// A [`DelivererConfig`] that does not hold together, as
+/// [`DelivererConfig::validate`] finds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidConfig(String);
+
+impl std::fmt::Display for InvalidConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid deliverer configuration: {}", self.0)
+    }
+}
+
+impl std::error::Error for InvalidConfig {}
 
 /// Where sends to few inboxes go, and how few is few.
 #[derive(Clone, Debug)]
@@ -1103,10 +1175,10 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
                     match result {
                         // What a claim took after a stop is sent too: it is
                         // claimed, and would otherwise wait out its lease.
-                        Ok(jobs) => {
+                        Ok((claimed, jobs)) => {
                             dry = jobs.len() < asked;
                             for job in jobs {
-                                in_flight.push(self.process(job));
+                                in_flight.push(self.process(job, claimed));
                             }
                         }
                         Err(_) if in_flight.is_empty() => {
@@ -1134,10 +1206,10 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
     ///
     /// When the backend cannot be read.
     pub async fn run_once(&self) -> Result<usize, QueueError> {
-        let batch = self.claim_due(self.config.batch).await?;
+        let (claimed, batch) = self.claim_due(self.config.batch).await?;
         let count = batch.len();
         stream::iter(batch)
-            .for_each_concurrent(self.config.concurrency, |job| self.process(job))
+            .for_each_concurrent(self.config.concurrency, |job| self.process(job, claimed))
             .await;
         Ok(count)
     }
@@ -1150,8 +1222,10 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
         }
     }
 
-    /// Claim up to `limit` due deliveries, the priority queue's first.
-    async fn claim_due(&self, limit: usize) -> Result<Vec<Job>, QueueError> {
+    /// Claim up to `limit` due deliveries, the priority queue's first, with
+    /// when the claim began: no lease it takes starts earlier.
+    async fn claim_due(&self, limit: usize) -> Result<Claimed, QueueError> {
+        let claimed = Instant::now();
         let mut jobs = match &self.config.priority {
             Some(priority) => {
                 self.queue
@@ -1176,7 +1250,7 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
                     .await?,
             );
         }
-        Ok(jobs)
+        Ok((claimed, jobs))
     }
 
     async fn idle(&self) {
@@ -1201,7 +1275,9 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
         }
     }
 
-    async fn process(&self, job: Job) {
+    /// Send `job`, claimed at `claimed`, within the
+    /// [budget](DelivererConfig::job_budget) its lease leaves.
+    async fn process(&self, job: Job, claimed: Instant) {
         let Some(delivery) = Delivery::from_payload(&job.payload) else {
             let _ = self.queue.fail(&job.id, "not a delivery").await;
             return;
@@ -1229,7 +1305,8 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
             let _ = self.queue.complete(&job.id).await;
             return;
         }
-        let outcome = self.attempt(&delivery).await;
+        let budget_ends = claimed + self.config.job_budget();
+        let outcome = self.attempt(&delivery, budget_ends).await;
         let permanent = match &outcome {
             Ok(()) => false,
             Err(error) => self.ends(&delivery.sender, error).await,
@@ -1310,7 +1387,13 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
         }
     }
 
-    async fn attempt(&self, delivery: &Delivery) -> Result<(), DeliveryError> {
+    /// Send `delivery` to each of its targets in turn until one takes it,
+    /// stopping at `budget_ends`.
+    async fn attempt(
+        &self,
+        delivery: &Delivery,
+        budget_ends: Instant,
+    ) -> Result<(), DeliveryError> {
         let activity = delivery_activity(&delivery.activity)
             .map_err(|error| DeliveryError::Signing(error.to_string()))?;
         let key = match self.keys.key(&delivery.sender).await {
@@ -1342,10 +1425,16 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
         let mut last = None;
         for target in delivery.targets() {
             match self
-                .attempt_at(target, &body, &key, &delivery.sender, &extra)
+                .attempt_at(target, &body, &key, &delivery.sender, &extra, budget_ends)
                 .await
             {
                 Ok(()) => return Ok(()),
+                // Out of time before every gateway has been tried: given up
+                // on for now, whatever the last said, since one not tried
+                // yet may take it.
+                Err(error @ DeliveryError::TimedOut { .. }) if Instant::now() >= budget_ends => {
+                    return Err(error);
+                }
                 Err(error) => last = Some(error),
             }
         }
@@ -1359,7 +1448,14 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
         key: &SenderKey,
         sender: &str,
         extra: &[(String, String)],
+        budget_ends: Instant,
     ) -> Result<(), DeliveryError> {
+        let out_of_budget = || DeliveryError::TimedOut {
+            after: self.config.job_budget(),
+        };
+        if Instant::now() >= budget_ends {
+            return Err(out_of_budget());
+        }
         let host = target.host_str().unwrap_or_default().to_owned();
         let breaker = self.config.breaker.map(|breaker| {
             let key = match breaker.scope {
@@ -1383,6 +1479,13 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
             Some(limit) => Some(limit.clone().acquire_owned().await),
             None => None,
         };
+        // The wait for a slot came out of the budget too. Out of it, nothing
+        // is sent and the destination is not held to it; a probe taken is
+        // given back unrecorded.
+        let remaining = budget_ends.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(out_of_budget());
+        }
         let first = self
             .schemes
             .lock()
@@ -1397,7 +1500,7 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
             key,
             first,
             extra,
-            self.config.attempt_timeout,
+            self.config.effective_attempt_timeout().min(remaining),
         )
         .await;
         drop(shared_permit);
@@ -1506,11 +1609,14 @@ fn jitter(duration: Duration) -> Duration {
 }
 
 /// A claim under way in [`Deliverer::run_until`].
-type Claim<'a> = std::pin::Pin<Box<dyn Future<Output = Result<Vec<Job>, QueueError>> + Send + 'a>>;
+/// Jobs claimed, and when the claim was made, from which their lease runs.
+type Claimed = (Instant, Vec<Job>);
+
+type Claim<'a> = std::pin::Pin<Box<dyn Future<Output = Result<Claimed, QueueError>> + Send + 'a>>;
 
 /// Wait on the claim under way, leaving it in place: the caller takes it once
 /// it has finished.
-async fn poll_claim(claiming: &mut Option<(usize, Claim<'_>)>) -> Result<Vec<Job>, QueueError> {
+async fn poll_claim(claiming: &mut Option<(usize, Claim<'_>)>) -> Result<Claimed, QueueError> {
     match claiming {
         Some((_, claim)) => claim.as_mut().await,
         None => std::future::pending().await,

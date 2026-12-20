@@ -285,7 +285,24 @@ pub fn verify_embedded_integrity_proof(
     proof: &Map<String, Value>,
     public_key: &PublicKey,
 ) -> Result<(), Error> {
-    verify_proof(document, proof, public_key, false).map(drop)
+    verified_by_embedded_integrity_proof(document, proof, public_key).map(drop)
+}
+
+/// Verify an embedded document's proof, as
+/// [`verify_embedded_integrity_proof`] does, and return the document the
+/// proof covers, as [`verified_by_integrity_proof`] returns it: without its
+/// proofs, and, for `eddsa-jcs-2022`, with the proof's own `@context` when
+/// the proof restates one. A legacy Linked Data `signature` stays, since it
+/// is part of what an embedded proof covers.
+///
+/// # Errors
+/// As [`verify_embedded_integrity_proof`].
+pub fn verified_by_embedded_integrity_proof(
+    document: &Value,
+    proof: &Map<String, Value>,
+    public_key: &PublicKey,
+) -> Result<Value, Error> {
+    verify_proof(document, proof, public_key, false)
 }
 
 fn verify_proof(

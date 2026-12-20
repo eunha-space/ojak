@@ -196,6 +196,26 @@ async fn handle(
             .to_string(),
         )
             .into_response(),
+        // A handle whose host names another as canonical, which names
+        // itself: resolving it asks WebFinger twice.
+        ".well-known/webfinger"
+            if uri.query() == Some(&*format!("resource=acct:old@{host}"))
+                || uri.query() == Some(&*format!("resource=acct:new@{host}")) =>
+        {
+            (
+                [("content-type", "application/jrd+json")],
+                json!({
+                    "subject": format!("acct:new@{host}"),
+                    "links": [{
+                        "rel": "self",
+                        "type": "application/activity+json",
+                        "href": format!("http://{host}/users/new"),
+                    }],
+                })
+                .to_string(),
+            )
+                .into_response()
+        }
         "gone" => StatusCode::GONE.into_response(),
         ".well-known/nodeinfo" => (
             [("content-type", "application/json")],
@@ -711,6 +731,51 @@ async fn a_deadline_bounds_webfinger_and_its_host_meta_fallback() {
         found.subject.as_deref(),
         Some(&*format!("acct:alice@{host}"))
     );
+}
+
+/// Resolving or confirming a redirected handle asks WebFinger twice, and the
+/// two share one deadline: two requests of 300 ms outlast 450 ms, though
+/// each keeps within it.
+#[tokio::test]
+async fn a_deadline_bounds_resolving_a_redirected_handle() {
+    let base = serve(slow()).await;
+    let host = base.host_str().unwrap().to_owned() + ":" + &base.port().unwrap().to_string();
+    let old = ojak::webfinger::Address::parse(&format!("old@{host}")).unwrap();
+    let actor = format!("http://{host}/users/new");
+    let fetcher = with_deadline(Some(Duration::from_millis(450))).with_plain_http_webfinger(true);
+
+    // Each query alone keeps to the deadline.
+    fetcher.webfinger(&old).await.unwrap();
+
+    let started = Instant::now();
+    let error = fetcher.resolve(&old).await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ojak::webfinger::ResolveError::Fetch(FetchError::Timeout(_))
+        ),
+        "{error}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(600),
+        "{:?}",
+        started.elapsed()
+    );
+    let error = fetcher.confirm(&old, &actor).await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ojak::webfinger::ResolveError::Fetch(FetchError::Timeout(_))
+        ),
+        "{error}"
+    );
+
+    let fetcher = with_deadline(Some(Duration::from_secs(5))).with_plain_http_webfinger(true);
+    let resolved = fetcher.resolve(&old).await.unwrap();
+    assert_eq!(resolved.address.to_string(), format!("new@{host}"));
+    assert_eq!(resolved.actor.as_str(), actor);
+    let confirmed = fetcher.confirm(&old, &actor).await.unwrap();
+    assert_eq!(confirmed.address.to_string(), format!("new@{host}"));
 }
 
 /// NodeInfo's two requests, its links and its document, share one deadline.

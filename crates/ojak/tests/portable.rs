@@ -460,6 +460,60 @@ async fn an_outer_proof_cannot_substitute_for_an_embedded_proof() {
     assert_eq!(store.seen.lock().unwrap().len(), 1);
 }
 
+/// An embedded portable object is read as its own proof covers it, as the
+/// activity is: a context added to it after it was signed, which here would
+/// read its `content` as something else, does not reach the listener, and
+/// its proof stays, so that what is kept of it still verifies.
+#[tokio::test]
+async fn an_embedded_portable_object_is_read_as_its_proof_covers_it() {
+    let alice = Ed25519Signer::generate();
+    let bob = Ed25519Signer::generate();
+    let federation = federation(&alice);
+    let store = App::default();
+    let note = json!({
+        "@context": [
+            "https://www.w3.org/ns/activitystreams",
+            "https://w3id.org/security/data-integrity/v1"
+        ],
+        "id": format!("ap://{}/notes/2", bob.did()),
+        "type": "Note",
+        "content": "Original",
+    });
+    let mut embedded = bob.prove(&note).await.unwrap();
+    embedded["@context"].as_array_mut().unwrap().push(json!({
+        "content": "https://attacker.example/ns#notContent"
+    }));
+    // Still verifies: the proof's context begins the note's.
+    let mut activity = follow(&bob, &alice, 31);
+    activity["attachment"] = json!([embedded.clone()]);
+    let activity = bob.prove(&activity).await.unwrap();
+    for path in [
+        "/ap/inbox".to_owned(),
+        format!("/.well-known/apgateway/{}/actor/inbox", alice.did()),
+    ] {
+        store.activities.lock().unwrap().clear();
+        let mut activity = activity.clone();
+        // Another id, so that the second delivery is not taken for the first.
+        if path != "/ap/inbox" {
+            activity = follow(&bob, &alice, 32);
+            activity["attachment"] = json!([embedded.clone()]);
+            activity = bob.prove(&activity).await.unwrap();
+        }
+        assert_eq!(
+            post(&federation, &store, &path, &activity).await,
+            202,
+            "{path}"
+        );
+        let activities = store.activities.lock().unwrap().clone();
+        assert_eq!(activities.len(), 1, "{path}");
+        let read = &activities[0]["attachment"][0];
+        assert_eq!(read["@context"], note["@context"], "{path}");
+        assert_eq!(read["content"], "Original");
+        assert_eq!(read["proof"], embedded["proof"]);
+        ojak::portable::verify(read, None).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_gateway_serves_what_the_application_stored() {
     let alice = Ed25519Signer::generate();

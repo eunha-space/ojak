@@ -597,32 +597,47 @@ impl Fetcher {
     }
 
     /// Confirm that `address` names `actor`, as [`confirm_with`] does,
-    /// asking each host with [`Fetcher::webfinger`].
+    /// asking each host as [`Fetcher::webfinger`] does. The whole of it,
+    /// the redirected handle's query included, has one
+    /// [deadline](Fetcher::with_deadline).
     ///
     /// # Errors
     ///
-    /// As [`confirm_with`].
+    /// As [`confirm_with`], and [`FetchError::Timeout`] when it outlasts
+    /// the deadline.
     pub async fn confirm(&self, address: &Address, actor: &str) -> Result<Resolved, ResolveError> {
-        confirm_with(address, actor, |address| {
+        self.within_resolving(confirm_with(address, actor, |address| {
             let address = address.clone();
-            async move { self.webfinger(&address).await }
-        })
+            async move { self.ask_webfinger(&address).await }
+        }))
         .await
     }
 
     /// Resolve `address` to the handle its host says is canonical and the
-    /// actor that names, as [`resolve_with`] does, asking each host with
-    /// [`Fetcher::webfinger`].
+    /// actor that names, as [`resolve_with`] does, asking each host as
+    /// [`Fetcher::webfinger`] does. The whole of it, the redirected handle's
+    /// query included, has one [deadline](Fetcher::with_deadline).
     ///
     /// # Errors
     ///
-    /// As [`resolve_with`].
+    /// As [`resolve_with`], and [`FetchError::Timeout`] when it outlasts
+    /// the deadline.
     pub async fn resolve(&self, address: &Address) -> Result<Resolved, ResolveError> {
-        resolve_with(address, |address| {
+        self.within_resolving(resolve_with(address, |address| {
             let address = address.clone();
-            async move { self.webfinger(&address).await }
-        })
+            async move { self.ask_webfinger(&address).await }
+        }))
         .await
+    }
+
+    /// `call`, unless it outlasts the deadline: [`Fetcher::within`] for a
+    /// call that fails with a [`ResolveError`].
+    async fn within_resolving<T>(
+        &self,
+        call: impl Future<Output = Result<T, ResolveError>>,
+    ) -> Result<T, ResolveError> {
+        // The outer `Result` is the deadline's, the inner one the call's.
+        self.within(async { Ok(call.await) }).await?
     }
 
     /// Ask the WebFinger query `url` what it says, unsigned, as WebFinger

@@ -1374,3 +1374,105 @@ async fn an_attempt_past_its_deadline_is_retried() {
     assert!(!permanent);
     assert!(error.contains("timed out"), "{error}");
 }
+
+/// Serve an inbox at any path that waits `delay` before each answer and
+/// answers `status`, returning its origin, as a portable inbox's gateway.
+async fn serve_slow_gateway(delay: Duration, status: StatusCode) -> (Url, Arc<Mutex<usize>>) {
+    let requests: Arc<Mutex<usize>> = Arc::default();
+    let counting = requests.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().fallback(post(move || {
+        let counting = counting.clone();
+        async move {
+            *counting.lock().unwrap() += 1;
+            tokio::time::sleep(delay).await;
+            status
+        }
+    }));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (Url::parse(&format!("http://{address}")).unwrap(), requests)
+}
+
+/// A portable delivery's gateways together get no more than its lease
+/// leaves: five gateways that never answer, each given 500 ms, are not
+/// tried for 2.5 s under a lease of one second, which would have it claimed
+/// again and sent twice. Out of time with gateways left untried, it is
+/// retried as a timeout is.
+#[tokio::test]
+async fn a_portable_delivery_keeps_within_its_lease() {
+    let mut gateways = Vec::new();
+    let mut counts = Vec::new();
+    for _ in 0..5 {
+        let (gateway, requests) =
+            serve_slow_gateway(Duration::from_secs(60), StatusCode::ACCEPTED).await;
+        gateways.push(gateway);
+        counts.push(requests);
+    }
+    let config = DelivererConfig {
+        lease: Duration::from_secs(1),
+        attempt_timeout: Duration::from_millis(500),
+        ..fast()
+    };
+    assert_eq!(config.job_budget(), Duration::from_millis(800));
+    config.validate().unwrap();
+    let deliverer = Deliverer::new(MemoryQueue::new(), Keys, client(), config);
+    let inbox = ojak::portable::ApUri::parse(
+        "ap://did:key:z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2/actor/inbox",
+    )
+    .unwrap();
+    deliverer
+        .send_portable(
+            "alice",
+            &json!({}),
+            [ojak::deliverer::PortableInbox { inbox, gateways }],
+        )
+        .await
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    deliverer.run_once().await.unwrap();
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    assert!(elapsed >= Duration::from_millis(700), "{elapsed:?}");
+
+    let tried: Vec<usize> = counts.iter().map(|count| *count.lock().unwrap()).collect();
+    assert_eq!(tried, [1, 1, 0, 0, 0]);
+    let records = deliverer.queue().records();
+    assert!(!records[0].complete && !records[0].failed, "retried");
+    assert_eq!(records[0].job.attempts, 1);
+}
+
+/// An `attempt_timeout` the lease does not leave room for is cut to what it
+/// does, and `validate` says so.
+#[test]
+fn an_attempt_timeout_is_kept_inside_the_lease() {
+    let config = DelivererConfig::default();
+    assert_eq!(config.job_budget(), Duration::from_secs(240));
+    assert_eq!(config.effective_attempt_timeout(), Duration::from_secs(30));
+    config.validate().unwrap();
+
+    let config = DelivererConfig {
+        lease: Duration::from_secs(20),
+        attempt_timeout: Duration::from_secs(30),
+        ..DelivererConfig::default()
+    };
+    assert_eq!(config.job_budget(), Duration::from_secs(16));
+    assert_eq!(config.effective_attempt_timeout(), Duration::from_secs(16));
+    let error = config.validate().unwrap_err().to_string();
+    assert!(error.contains("attempt_timeout"), "{error}");
+    assert!(error.contains("16.0s"), "{error}");
+
+    // A long lease keeps no more than a minute back.
+    let config = DelivererConfig {
+        lease: Duration::from_secs(3600),
+        ..DelivererConfig::default()
+    };
+    assert_eq!(config.job_budget(), Duration::from_secs(3540));
+
+    let config = DelivererConfig {
+        attempt_timeout: Duration::ZERO,
+        ..DelivererConfig::default()
+    };
+    assert!(config.validate().is_err());
+}
