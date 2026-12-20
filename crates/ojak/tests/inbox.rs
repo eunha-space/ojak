@@ -894,6 +894,59 @@ async fn an_integrity_proof_authenticates_an_unsigned_activity() {
     assert_eq!(deliver(&federation, &store, unsigned(&altered)).await, 401);
 }
 
+/// Only the first few proofs by keys on the actor's origin are tried, each
+/// a canonicalization and a hash of the whole activity: a valid one after
+/// as many invalid ones as are tried is not reached.
+#[tokio::test]
+async fn only_the_first_few_integrity_proofs_are_tried() {
+    use ojak::sig::integrity;
+
+    let remote = Remote::default();
+    let bob = serve_remote(remote.clone()).await;
+    let pem =
+        integrity::generate_ed25519_key(&mut rand_core::UnwrapErr(getrandom::SysRng)).unwrap();
+    let (seed, public) = integrity::parse_ed25519_key(&pem).unwrap();
+    *remote.multikey.lock().unwrap() = Some(integrity::encode_ed25519_multikey(&public));
+    let federation = federation(|b| b);
+    let store = App::default();
+    let unsigned = |body: &Value| {
+        let parts = http::Request::post("/ap/inbox")
+            .header("host", HOST)
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        (parts, serde_json::to_vec(body).unwrap())
+    };
+    let proven = |n: u32, invalid: usize| {
+        let mut activity = integrity::sign_object_integrity_proof(
+            &follow(&bob, n),
+            &format!("{bob}#ed25519-key"),
+            &seed,
+            chrono::Utc::now().timestamp(),
+        )
+        .unwrap();
+        let proof = activity["proof"].clone();
+        let mut forged = proof.clone();
+        forged["proofValue"] =
+            json!("z1111111111111111111111111111111111111111111111111111111111111111");
+        let mut proofs = vec![forged; invalid];
+        proofs.push(proof);
+        activity["proof"] = Value::Array(proofs);
+        activity
+    };
+
+    assert_eq!(
+        deliver(&federation, &store, unsigned(&proven(1, 7))).await,
+        202
+    );
+    assert_eq!(
+        deliver(&federation, &store, unsigned(&proven(2, 8))).await,
+        401
+    );
+    assert_eq!(store.seen().len(), 1);
+}
+
 /// What an integrity proof covers is what is read: a context added after
 /// the one the proof restates, unsigned, cannot give the signed terms
 /// another meaning (Mastodon 5.0.3's fix for `eddsa-jcs-2022`).

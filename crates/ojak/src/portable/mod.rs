@@ -154,6 +154,11 @@ pub async fn verified_by(
         .map(|covered| covered.unwrap_or_else(|| document.clone()))
 }
 
+/// The most proofs on one document that are tried: each costs a
+/// canonicalization and a hash of the whole document, and the document
+/// comes from anyone who can reach an inbox.
+pub(crate) const MAX_PROOFS: usize = 8;
+
 /// What the proof by `did` covers, for a top-level document; `None` for an
 /// `embedded` one, which is verified as it stands inside its container.
 async fn verify_document(
@@ -165,7 +170,7 @@ async fn verify_document(
     let mut last = PortableError::NoProof;
     for (proof, _, method) in integrity::integrity_proofs(document, chrono::Utc::now().timestamp())
         .into_iter()
-        .take(8)
+        .take(MAX_PROOFS)
     {
         if did_of(&method) != Some(did) {
             last = PortableError::ForeignMethod {

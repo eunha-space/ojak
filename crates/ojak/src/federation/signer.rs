@@ -466,13 +466,16 @@ pub(super) async fn prove<D: Clone + Send + Sync + 'static>(
         .signed_fetch
         .as_ref()
         .ok_or("signed fetches are not configured")?;
-    // Every proof by a key on the actor's origin is tried, in order; a
+    // The proofs by keys on the actor's origin are tried, in order; a
     // document may carry one per suite, or one by a key its actor no longer
-    // lists beside one by the key it does.
+    // lists beside one by the key it does. Each costs a canonicalization and
+    // a hash of the whole document, so no more are tried than of a portable
+    // document's, however many it carries.
     let now = chrono::Utc::now().timestamp();
     let proofs: Vec<_> = integrity::integrity_proofs(document, now)
         .into_iter()
         .filter(|(_, _, method)| crate::origin::same_origin(method, actor))
+        .take(crate::portable::MAX_PROOFS)
         .collect();
     if proofs.is_empty() {
         return Err(format!(

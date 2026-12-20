@@ -588,3 +588,38 @@ async fn a_fetched_flood_is_refused() {
         remote.requests()
     );
 }
+
+/// A context can name `tag` anything in a fetched document too: what
+/// `lookup_as` reads is held to the fetcher's limits as well as what it
+/// fetched.
+#[tokio::test]
+async fn a_fetched_flood_under_another_name_is_refused_once_read() {
+    let remote = Remote::default();
+    let origin = serve(remote.clone()).await;
+    let fetcher = Fetcher::new(client(), Scheme::DraftCavage);
+
+    let mut note = flood(&origin, 1, 600, 0)["object"].clone();
+    note["@context"] = json!([
+        "https://www.w3.org/ns/activitystreams",
+        {"tagged": "as:tag"}
+    ]);
+    note["id"] = json!(format!("{origin}/notes/aliased"));
+    let object = note.as_object_mut().unwrap();
+    let tags = object.remove("tag").unwrap();
+    object.insert("tagged".into(), tags);
+    remote.serve_document("aliased", &note);
+
+    let url = Url::parse(&format!("{origin}/notes/aliased")).unwrap();
+    // As written, it has no `tag` to count.
+    assert!(fetcher.lookup(&url, None).await.is_ok());
+    match fetcher
+        .lookup_as::<ojak_vocab::generated::Note>(&url, None)
+        .await
+    {
+        Err(FetchError::Oversized(exceeded)) => {
+            assert_eq!(exceeded.limit, Limit::Mentions);
+            assert_eq!(exceeded.found, 600);
+        }
+        other => panic!("{:?}", other.map(|typed| typed.document.json)),
+    }
+}

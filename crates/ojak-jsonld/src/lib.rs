@@ -91,7 +91,9 @@ const OJAK_CONTEXT: &str = include_str!("../contexts/ojak.jsonld");
 /// Mastodon actor observed uses a depth of 5 and some 60 nodes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
-    /// How deeply values may nest. Matches Fedify's traversal limit.
+    /// How deeply values may nest, and how long a chain of term definitions
+    /// one context may make, each defined as or by way of the next. Matches
+    /// Fedify's traversal limit.
     pub max_depth: usize,
     /// How many JSON objects one document may contain.
     pub max_nodes: usize,
@@ -117,7 +119,7 @@ impl Default for Limits {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
-    /// Nesting past [`Limits::max_depth`].
+    /// Nesting, or a chain of term definitions, past [`Limits::max_depth`].
     DepthExceeded,
     /// More objects than [`Limits::max_nodes`].
     NodeBudgetExceeded,
@@ -325,9 +327,10 @@ fn ojak_context_processed(
     cache: &dyn ContextCache,
 ) -> Result<Arc<ProcessedContext>, Error> {
     let key = alloc::format!(
-        "\u{0}ojak\u{0}{}\u{0}{}",
+        "\u{0}ojak\u{0}{}\u{0}{}\u{0}{}",
         limits.max_contexts,
-        limits.max_terms
+        limits.max_terms,
+        limits.max_depth
     );
     if let Some(cached) = cache.get(&key) {
         return Ok(cached);

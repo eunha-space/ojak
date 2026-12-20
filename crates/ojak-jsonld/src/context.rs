@@ -177,6 +177,10 @@ pub(crate) struct Session<'a> {
     pub limits: Limits,
     pub contexts: usize,
     pub nodes: usize,
+    /// How many term definitions are being built, each waiting on the next:
+    /// a chain held to [`Limits::max_depth`], since each link is a frame of
+    /// recursion and the term budget counts a term only once it is built.
+    pub defining: usize,
     pub unresolved: Vec<String>,
     /// Expanding for RDF (`crate::rdf`), which keeps what a tree reader can
     /// do without but a graph cannot.
@@ -199,6 +203,7 @@ impl<'a> Session<'a> {
             limits,
             contexts: 0,
             nodes: 0,
+            defining: 0,
             unresolved: Vec::new(),
             rdf: false,
         }
@@ -275,9 +280,10 @@ impl ContextCache for NoCache {
 pub(crate) fn cache_key(local: &Value, limits: &Limits) -> String {
     let mut key = serde_json::to_string(local).unwrap_or_default();
     key.push_str(&alloc::format!(
-        "\u{0}{}\u{0}{}",
+        "\u{0}{}\u{0}{}\u{0}{}",
         limits.max_contexts,
-        limits.max_terms
+        limits.max_terms,
+        limits.max_depth
     ));
     key
 }
@@ -466,8 +472,30 @@ fn create_term_definition(
     if active.terms.len() >= session.limits.max_terms {
         return Err(Error::TermBudgetExceeded);
     }
+    // A term defined as another term, or with another as its prefix, builds
+    // that one first, so `{"t0": "t1", "t1": "t2", …}` recurses once a link
+    // and would exhaust the stack long before the term budget, which counts
+    // a term only once it is built.
+    if session.defining >= session.limits.max_depth {
+        return Err(Error::DepthExceeded);
+    }
     defined.insert(term.to_owned(), false);
+    session.defining += 1;
+    let result = define_term(active, local, term, defined, protected, session);
+    session.defining -= 1;
+    result
+}
 
+/// The body of [`create_term_definition`], once `term` is marked as being
+/// built.
+fn define_term(
+    active: &mut ActiveContext,
+    local: &Map<String, Value>,
+    term: &str,
+    defined: &mut BTreeMap<String, bool>,
+    protected: bool,
+    session: &mut Session<'_>,
+) -> Result<(), Error> {
     let value = local.get(term).unwrap_or(&Value::Null);
     let mut definition = TermDefinition {
         protected,

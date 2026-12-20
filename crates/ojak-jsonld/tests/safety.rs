@@ -202,6 +202,78 @@ fn a_term_map_referring_to_itself_is_refused() {
     ));
 }
 
+/// `normalize` on a thread with a 2 MiB stack, an async worker's.
+fn normalize_on_a_small_stack(document: Value) -> Result<(), Error> {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || ojak_jsonld::normalize(&registry(), &document).map(drop))
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn a_chain_of_term_definitions_is_bounded() {
+    // Each term defined as the next builds that one first, a frame of
+    // recursion a link, before the term budget counts any of them: some
+    // thousands of links, a few dozen kilobytes, would overflow the stack
+    // and abort the process rather than fail.
+    const LINKS: usize = 5_000;
+    let mut terms = serde_json::Map::new();
+    for i in 0..LINKS {
+        terms.insert(format!("t{i}"), Value::String(format!("t{}", i + 1)));
+    }
+    terms.insert(format!("t{LINKS}"), json!("https://remote.example/ns#a"));
+    let document = json!({
+        "@context": ["https://www.w3.org/ns/activitystreams", Value::Object(terms)],
+        "type": "Note",
+        "id": "https://remote.example/notes/1",
+        "t0": "hi"
+    });
+    assert_eq!(
+        normalize_on_a_small_stack(document),
+        Err(Error::DepthExceeded)
+    );
+
+    // So is one of prefixes, `"t0": "t1:x"`.
+    let mut terms = serde_json::Map::new();
+    for i in 0..LINKS {
+        terms.insert(format!("t{i}"), Value::String(format!("t{}:x", i + 1)));
+    }
+    terms.insert(format!("t{LINKS}"), json!("https://remote.example/ns#"));
+    let document = json!({
+        "@context": ["https://www.w3.org/ns/activitystreams", Value::Object(terms)],
+        "type": "Note",
+        "id": "https://remote.example/notes/1"
+    });
+    assert_eq!(
+        normalize_on_a_small_stack(document),
+        Err(Error::DepthExceeded)
+    );
+}
+
+#[test]
+fn a_short_chain_of_term_definitions_is_followed() {
+    let document = json!({
+        "@context": [
+            "https://www.w3.org/ns/activitystreams",
+            { "a": "b", "b": "c:z", "c": "https://remote.example/ns#" }
+        ],
+        "type": "Note",
+        "id": "https://remote.example/notes/1",
+        "a": "hi"
+    });
+    let expanded = expand(&registry(), &document).unwrap();
+    assert!(
+        expanded
+            .document()
+            .to_string()
+            .contains("https://remote.example/ns#z"),
+        "{}",
+        expanded.document()
+    );
+}
+
 #[test]
 fn nothing_is_fetched_for_a_context_that_is_not_bundled() {
     // The only guarantee worth stating in a test: an empty registry resolves

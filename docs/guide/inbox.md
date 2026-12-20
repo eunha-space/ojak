@@ -95,7 +95,9 @@ unauthenticated.
     `assertionMethod`, on the actor's origin, and has not revoked or let expire.
     The activity is then read as the proof covers it, with the proof's own
     `@context` rather than whatever the document adds after it, which the proof
-    does not sign.
+    does not sign. No more than eight proofs by keys on the actor's origin are
+    tried, since each costs a canonicalization and a hash of the whole
+    activity.
 6.  The activity's `actor`, and its `id` when it has one, have to be on the
     sender's origin. A server vouches for its own actors, as Mastodon's rule
     has it, and for nobody else's.

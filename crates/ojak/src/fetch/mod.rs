@@ -1017,14 +1017,18 @@ impl Fetcher {
     /// # Errors
     ///
     /// As [`Fetcher::lookup`], and [`FetchError::Read`] when the document is
-    /// not a `T`.
+    /// not a `T`. What was read is held to the fetcher's [`PayloadLimits`]
+    /// too, as [`FetchError::Oversized`]: a context can name `tag` or
+    /// `content` anything, so the document as written can be within them
+    /// and what it reads as not.
     pub async fn lookup_as<T: FromJson + ToJson>(
         &self,
         url: &Url,
         key: Option<&SenderKey>,
     ) -> Result<Typed<T>, FetchError> {
         let document = self.lookup(url, key).await?;
-        let read = read_reporting(&REGISTRY, &document.json).map_err(FetchError::Read)?;
+        let read: Read<T> = read_reporting(&REGISTRY, &document.json).map_err(FetchError::Read)?;
+        self.within_limits(&read.value().to_json())?;
         Ok(Typed { document, read })
     }
 }

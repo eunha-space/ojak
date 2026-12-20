@@ -151,7 +151,7 @@ pooled HTTP client, `ojak::client::Client`, which:
     checked on the addresses DNS returns, so a name cannot be pointed at an
     internal address after it passes the check;
  -  follows a GET's redirects itself, checking and re-signing each hop, up to
-    three, and never follows a POST's;
+    three, never from `https` to plain `http`, and never follows a POST's;
  -  refuses a URL with a username or password in it, whether asked for or
     redirected to, as Fedify does;
  -  bounds response size, at 1 MiB, and time;
@@ -211,9 +211,11 @@ activity to, `PayloadLimits::default()` unless the fetcher is given others
 with `Fetcher::with_payload_limits`: one with an object over them is
 `FetchError::Oversized`, whether it was fetched with `document`,
 `document_at`, `lookup`, `unverified_json` or from a portable object's
-gateway. The client bounds the response itself, at 1 MiB, before it is read
-as JSON at all. With the `metrics` feature each refusal is counted in
-`ojak_payloads_refused_total`, labelled `source="fetch"`.
+gateway, and `lookup_as` holds what it read to them as well, since a context
+can name `tag` or `content` something else. The client bounds the response
+itself, at 1 MiB, before it is read as JSON at all. With the `metrics` feature
+each refusal is counted in `ojak_payloads_refused_total`, labelled
+`source="fetch"`.
 
 Each call to a `Fetcher` has ten seconds, `fetch::DEFAULT_DEADLINE`, to
 finish, as Fedify gives its document loader, WebFinger and NodeInfo calls:

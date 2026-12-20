@@ -213,6 +213,17 @@ impl Client {
                 if attempt.previous().len() > redirect_config.max_redirects {
                     return attempt.error("too many redirects");
                 }
+                // Not from `https` to plain `http`, as `Fetcher::get` refuses
+                // it: what was asked for over TLS is not taken without it.
+                if attempt
+                    .previous()
+                    .last()
+                    .is_some_and(|previous| previous.scheme() == "https")
+                    && attempt.url().scheme() != "https"
+                {
+                    let why = format!("redirect from https to {}", attempt.url());
+                    return attempt.error(Refused(why));
+                }
                 match validate_url(attempt.url(), &redirect_config.allow_private) {
                     Ok(()) => attempt.follow(),
                     Err(RequestError::Refused(why)) => attempt.error(Refused(why)),

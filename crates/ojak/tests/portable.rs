@@ -420,6 +420,17 @@ async fn a_portable_activity_is_read_as_its_proof_covers_it() {
     let forwarded = store.forwarded.lock().unwrap().clone();
     assert_eq!(forwarded.len(), 1);
     assert_eq!(forwarded[0].activity, proven);
+
+    // What is under the expanded name of `proof` is not signed either, and
+    // is not read.
+    let mut activity = bob.prove(&follow(&bob, &alice, 31)).await.unwrap();
+    activity["https://w3id.org/security#proof"] = json!({"content": "unsigned"});
+    assert_eq!(
+        post(&federation, &store, &alice_inbox, &activity).await,
+        202
+    );
+    let vouched = store.activities.lock().unwrap()[1].clone();
+    assert!(vouched.get("https://w3id.org/security#proof").is_none());
 }
 
 #[tokio::test]
