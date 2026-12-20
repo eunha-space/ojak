@@ -172,6 +172,12 @@ development against servers on your own network, or a server reaching the
 internet through NAT64, allow that network with `ClientConfig::allow_private`,
 as a Mastodon server names it in `ALLOWED_PRIVATE_ADDRESSES`.
 
+The addresses a name resolves to are kept for `ClientConfig::dns_cache_ttl`,
+30 seconds unless given, so that a fan-out opening one connection after
+another to a host does not resolve it each time.  The cache is shared by every
+client in the process; a client still checks what it takes from it against
+its own `allow_private`, and a failed lookup is not kept.  Zero turns it off.
+
 A proxy resolves the names it is asked for itself, so a request sent through
 one skips the check on the addresses a name resolves to: only literal
 addresses and redirects are still checked.  That is why the client reads no

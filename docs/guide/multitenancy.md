@@ -184,6 +184,11 @@ schema and can be exported or moved one tenant at a time.
     from a tenant's `priority` lane takes one of them when every shared
     permit is held, and a direct message from one tenant is not held
     behind another tenant's post to thousands of servers.
+ -  *Name lookups.*  The guarded client keeps what a name resolved to for
+    `ClientConfig::dns_cache_ttl`, 30 seconds unless given, in one cache
+    for the whole process, so tenants sending to the same servers resolve
+    each name once.  Each client checks the addresses against its own
+    `allow_private` as it takes them from the cache.
  -  *Waking.*  A deliverer with nothing due sleeps for up to its
     `idle_poll`, shortened at random by up to a quarter.  Without that,
     hundreds of idle tenants' loops started together would wake together,

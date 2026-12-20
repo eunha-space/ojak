@@ -66,6 +66,16 @@ pub struct ClientConfig {
     /// one on a private network is allowed with
     /// [`ClientConfig::allow_private`] or named by its literal address.
     pub proxy: Option<Url>,
+    /// How long the addresses a name resolved to are reused before it is
+    /// resolved again; zero resolves every connection's name afresh.
+    ///
+    /// The cache is the process's, shared by every client in it: a process
+    /// serving several instances sends them to the same servers, and a
+    /// fan-out to thousands of hosts otherwise resolves each one again for
+    /// every connection it opens. Each client still refuses the addresses
+    /// its own [`allow_private`](Self::allow_private) does not allow, as
+    /// they are taken from the cache. A failed lookup is not kept.
+    pub dns_cache_ttl: Duration,
 }
 
 impl Default for ClientConfig {
@@ -80,6 +90,7 @@ impl Default for ClientConfig {
             pool_idle_timeout: Duration::from_secs(10),
             pool_max_idle_per_host: 2,
             proxy: None,
+            dns_cache_ttl: Duration::from_secs(30),
         }
     }
 }
@@ -185,6 +196,7 @@ impl Client {
         let config = Arc::new(config);
         let resolver = Arc::new(GuardedResolver {
             allow: config.allow_private.clone(),
+            ttl: config.dns_cache_ttl,
         });
         let proxy = config
             .proxy
@@ -562,15 +574,25 @@ fn permitted(address: IpAddr, allow: &[IpNet]) -> bool {
 /// connection is made only to an address that passed the check.
 struct GuardedResolver {
     allow: Vec<IpNet>,
+    ttl: Duration,
 }
 
 impl Resolve for GuardedResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let allow = self.allow.clone();
+        let ttl = self.ttl;
         Box::pin(async move {
             let host = name.as_str().to_owned();
-            let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await?
+            let resolved = DNS
+                .lookup(&host, ttl, |host| async move {
+                    tokio::net::lookup_host((host.as_str(), 0))
+                        .await
+                        .map(Iterator::collect)
+                })
+                .await?;
+            let addresses: Vec<SocketAddr> = resolved
+                .iter()
+                .copied()
                 .filter(|address| permitted(address.ip(), &allow))
                 .collect();
             if addresses.is_empty() {
@@ -581,6 +603,68 @@ impl Resolve for GuardedResolver {
             }
             Ok(Box::new(addresses.into_iter()) as Addrs)
         })
+    }
+}
+
+/// The most names [`DNS`] keeps; past it, the stale entries go, and if every
+/// entry is fresh, all of them.
+const DNS_CACHE_ENTRIES: usize = 8192;
+
+/// What names resolved to, before any client's check, for every client in
+/// the process ([`ClientConfig::dns_cache_ttl`]).
+static DNS: std::sync::LazyLock<DnsCache> = std::sync::LazyLock::new(DnsCache::default);
+
+type DnsEntries = std::collections::HashMap<String, (std::time::Instant, Arc<[SocketAddr]>)>;
+
+#[derive(Default)]
+struct DnsCache {
+    entries: std::sync::Mutex<DnsEntries>,
+}
+
+impl DnsCache {
+    /// `host`'s addresses: kept ones younger than `ttl`, or else what
+    /// `resolve` finds, kept when it found any.
+    async fn lookup<F, Fut>(
+        &self,
+        host: &str,
+        ttl: Duration,
+        resolve: F,
+    ) -> std::io::Result<Arc<[SocketAddr]>>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: std::future::Future<Output = std::io::Result<Vec<SocketAddr>>>,
+    {
+        if !ttl.is_zero()
+            && let Some(addresses) = self.fresh(host, ttl)
+        {
+            return Ok(addresses);
+        }
+        let addresses: Arc<[SocketAddr]> = resolve(host.to_owned()).await?.into();
+        if !ttl.is_zero() && !addresses.is_empty() {
+            self.keep(host, Arc::clone(&addresses), ttl);
+        }
+        Ok(addresses)
+    }
+
+    fn fresh(&self, host: &str, ttl: Duration) -> Option<Arc<[SocketAddr]>> {
+        let entries = self.entries.lock().ok()?;
+        entries
+            .get(host)
+            .filter(|(at, _)| at.elapsed() < ttl)
+            .map(|(_, addresses)| Arc::clone(addresses))
+    }
+
+    fn keep(&self, host: &str, addresses: Arc<[SocketAddr]>, ttl: Duration) {
+        let Ok(mut entries) = self.entries.lock() else {
+            return;
+        };
+        if entries.len() >= DNS_CACHE_ENTRIES && !entries.contains_key(host) {
+            entries.retain(|_, (at, _)| at.elapsed() < ttl);
+            if entries.len() >= DNS_CACHE_ENTRIES {
+                entries.clear();
+            }
+        }
+        entries.insert(host.to_owned(), (std::time::Instant::now(), addresses));
     }
 }
 
@@ -644,6 +728,75 @@ fn is_public_v6(address: Ipv6Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn found() -> std::io::Result<Vec<SocketAddr>> {
+        Ok(vec!["93.184.216.34:0".parse().expect("address")])
+    }
+
+    #[tokio::test]
+    async fn a_name_is_resolved_once_while_its_addresses_are_fresh() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = DnsCache::default();
+        let lookups = AtomicUsize::new(0);
+        let resolve = |_host: String| {
+            lookups.fetch_add(1, Ordering::SeqCst);
+            async { found() }
+        };
+        let ttl = Duration::from_secs(60);
+        let first = cache
+            .lookup("example.com", ttl, resolve)
+            .await
+            .expect("first");
+        let second = cache
+            .lookup("example.com", ttl, resolve)
+            .await
+            .expect("second");
+        assert_eq!(first, second);
+        assert_eq!(lookups.load(Ordering::SeqCst), 1);
+
+        // Zero keeps nothing, and reads nothing kept.
+        cache
+            .lookup("example.com", Duration::ZERO, resolve)
+            .await
+            .expect("uncached");
+        assert_eq!(lookups.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_is_not_kept() {
+        let cache = DnsCache::default();
+        let ttl = Duration::from_secs(60);
+        let failed = cache
+            .lookup("example.com", ttl, |_| async {
+                Err(std::io::Error::other("no answer"))
+            })
+            .await;
+        assert!(failed.is_err());
+        assert!(cache.fresh("example.com", ttl).is_none());
+        let resolved = cache
+            .lookup("example.com", ttl, |_| async { found() })
+            .await
+            .expect("resolved");
+        assert_eq!(resolved.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn every_client_refuses_what_its_own_allowance_does_not_cover() {
+        // A private address kept for one client that allows it is refused
+        // to one that does not.
+        let allowing = GuardedResolver {
+            allow: vec!["127.0.0.0/8".parse().expect("network")],
+            ttl: Duration::from_secs(60),
+        };
+        let refusing = GuardedResolver {
+            allow: Vec::new(),
+            ttl: Duration::from_secs(60),
+        };
+        let name = || "localhost".parse::<Name>().expect("name");
+        assert!(allowing.resolve(name()).await.is_ok());
+        assert!(refusing.resolve(name()).await.is_err());
+    }
 
     fn public(address: &str) -> bool {
         is_public(address.parse().expect("address"))
