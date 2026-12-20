@@ -179,7 +179,11 @@ schema and can be exported or moved one tenant at a time.
     semaphore every tenant's deliverer can hold, so a process sends at most
     so many deliveries at once however many tenants it serves, and its
     sockets and memory stay bounded.  Each deliverer's own per-host limit
-    still applies within it.
+    still applies within it.  The semaphore is first come, first served,
+    so give `shared_priority_limit` a few permits of its own: a delivery
+    from a tenant's `priority` lane takes one of them when every shared
+    permit is held, and a direct message from one tenant is not held
+    behind another tenant's post to thousands of servers.
  -  *Waking.*  A deliverer with nothing due sleeps for up to its
     `idle_poll`, shortened at random by up to a quarter.  Without that,
     hundreds of idle tenants' loops started together would wake together,

@@ -534,6 +534,15 @@ pub struct DelivererConfig {
     /// every tenant's in a process that serves several; a delivery holds one
     /// of its permits while it is being sent.
     pub shared_limit: Option<Arc<Semaphore>>,
+    /// Permits kept for the [`priority`](Self::priority) lane alone, which
+    /// one of its deliveries takes when [`shared_limit`](Self::shared_limit)
+    /// has none free. Other deliveries never take them.
+    ///
+    /// `shared_limit` is first come, first served across every deliverer
+    /// sharing it, so without these a direct message from one tenant waits
+    /// behind another tenant's post to thousands of servers, whatever its
+    /// own priority lane does. Size `shared_limit` to the total less these.
+    pub shared_priority_limit: Option<Arc<Semaphore>>,
     /// A lane for sends to few inboxes — a direct message, a reply, a follow
     /// — whose deliveries take free slots before any other's.
     ///
@@ -665,6 +674,7 @@ impl Default for DelivererConfig {
             first_scheme: Scheme::DraftCavage,
             idle_poll: Duration::from_secs(30),
             shared_limit: None,
+            shared_priority_limit: None,
             priority: None,
             breaker: Some(CircuitBreaker::default()),
             permanent: permanent_status,
@@ -674,6 +684,15 @@ impl Default for DelivererConfig {
             attempt_timeout: Duration::from_secs(30),
         }
     }
+}
+
+/// How a delivery's attempts are to be made: by when, and whether it takes
+/// a permit kept for the priority lane
+/// ([`DelivererConfig::shared_priority_limit`]).
+#[derive(Clone, Copy)]
+struct Turn {
+    budget_ends: Instant,
+    prioritized: bool,
 }
 
 /// A portable actor's inbox, and the gateways that accept deliveries to it,
@@ -1306,7 +1325,12 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
             return;
         }
         let budget_ends = claimed + self.config.job_budget();
-        let outcome = self.attempt(&delivery, budget_ends).await;
+        let prioritized = self
+            .config
+            .priority
+            .as_ref()
+            .is_some_and(|priority| priority.queue == job.queue);
+        let outcome = self.attempt(&delivery, budget_ends, prioritized).await;
         let permanent = match &outcome {
             Ok(()) => false,
             Err(error) => self.ends(&delivery.sender, error).await,
@@ -1393,6 +1417,7 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
         &self,
         delivery: &Delivery,
         budget_ends: Instant,
+        prioritized: bool,
     ) -> Result<(), DeliveryError> {
         let activity = delivery_activity(&delivery.activity)
             .map_err(|error| DeliveryError::Signing(error.to_string()))?;
@@ -1425,7 +1450,17 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
         let mut last = None;
         for target in delivery.targets() {
             match self
-                .attempt_at(target, &body, &key, &delivery.sender, &extra, budget_ends)
+                .attempt_at(
+                    target,
+                    &body,
+                    &key,
+                    &delivery.sender,
+                    &extra,
+                    Turn {
+                        budget_ends,
+                        prioritized,
+                    },
+                )
                 .await
             {
                 Ok(()) => return Ok(()),
@@ -1448,8 +1483,12 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
         key: &SenderKey,
         sender: &str,
         extra: &[(String, String)],
-        budget_ends: Instant,
+        turn: Turn,
     ) -> Result<(), DeliveryError> {
+        let Turn {
+            budget_ends,
+            prioritized,
+        } = turn;
         let out_of_budget = || DeliveryError::TimedOut {
             after: self.config.job_budget(),
         };
@@ -1475,9 +1514,24 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
             }
         }
         let permit = self.host_semaphore(&host).acquire_owned().await;
-        let shared_permit = match &self.config.shared_limit {
-            Some(limit) => Some(limit.clone().acquire_owned().await),
-            None => None,
+        let shared_permit = match (
+            &self.config.shared_limit,
+            &self.config.shared_priority_limit,
+        ) {
+            // A shared permit if one is free, or else whichever frees first
+            // of a shared one and one kept for the priority lane.
+            (Some(limit), Some(reserved)) if prioritized => {
+                Some(match limit.clone().try_acquire_owned() {
+                    Ok(permit) => Ok(permit),
+                    Err(_) => tokio::select! {
+                        biased;
+                        permit = reserved.clone().acquire_owned() => permit,
+                        permit = limit.clone().acquire_owned() => permit,
+                    },
+                })
+            }
+            (Some(limit), _) => Some(limit.clone().acquire_owned().await),
+            (None, _) => None,
         };
         // The wait for a slot came out of the budget too. Out of it, nothing
         // is sent and the destination is not held to it; a probe taken is

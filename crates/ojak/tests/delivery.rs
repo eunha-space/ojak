@@ -650,6 +650,57 @@ async fn a_shared_limit_lets_every_delivery_through_in_turn() {
     assert_eq!(limit.available_permits(), 1, "every permit is returned");
 }
 
+/// A priority delivery takes a permit kept for it when every shared permit is
+/// held, as another tenant's fan-out would hold them; any other delivery
+/// waits for a shared one.
+#[tokio::test]
+async fn a_priority_delivery_takes_a_reserved_permit_when_the_shared_ones_are_held() {
+    use ojak::deliverer::Priority;
+
+    let inbox = Inbox::default();
+    let url = serve(inbox.clone()).await;
+    // Every shared permit is held elsewhere.
+    let limit = Arc::new(tokio::sync::Semaphore::new(0));
+    let reserved = Arc::new(tokio::sync::Semaphore::new(1));
+    let config = DelivererConfig {
+        shared_limit: Some(limit.clone()),
+        shared_priority_limit: Some(reserved.clone()),
+        priority: Some(Priority {
+            queue: "priority".to_owned(),
+            max_inboxes: 1,
+        }),
+        ..fast()
+    };
+    let deliverer = Deliverer::new(MemoryQueue::new(), Keys, client(), config);
+
+    deliverer
+        .send("alice", &json!({"n": 1}), [url.clone()])
+        .await
+        .unwrap();
+    let sent = tokio::time::timeout(Duration::from_secs(5), deliverer.run_once()).await;
+    assert_eq!(sent.expect("not held").unwrap(), 1);
+    assert_eq!(inbox.received().len(), 1);
+    assert_eq!(
+        reserved.available_permits(),
+        1,
+        "the reserved permit is returned"
+    );
+
+    // Two inboxes are past the priority lane: the reserved permit is not
+    // for it.
+    let other = serve(Inbox::default()).await;
+    deliverer
+        .send("alice", &json!({"n": 2}), [url, other])
+        .await
+        .unwrap();
+    let held = tokio::time::timeout(Duration::from_millis(200), deliverer.run_once()).await;
+    assert!(
+        held.is_err(),
+        "an ordinary delivery waits for a shared permit"
+    );
+    assert_eq!(inbox.received().len(), 1);
+}
+
 #[tokio::test]
 async fn run_until_returns_when_stopped_and_not_before_the_batch_is_done() {
     let inbox = Inbox::default();
