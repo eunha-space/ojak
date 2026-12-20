@@ -51,11 +51,19 @@ use ojak_vocab::{Read, ReadError, Registry, read_reporting};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
+use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 use url::Url;
 
 /// What a fetch asks for: ActivityStreams, in either of its media types.
 pub const ACTIVITY_ACCEPT: &str = "application/activity+json, application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"";
+
+/// How long one call to a [`Fetcher`] may take by default, redirects,
+/// retries in the other signature scheme, fallbacks and response bodies
+/// included: ten seconds, as Fedify gives each of its document loader,
+/// WebFinger and NodeInfo calls.
+pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(10);
 
 /// What a gateway is asked for, as FEP-ef61 has it.
 pub const PORTABLE_ACCEPT: &str =
@@ -106,6 +114,9 @@ pub enum FetchError {
     /// The document has an object over one of the fetcher's
     /// [`PayloadLimits`]: refused, as an inbox refuses it.
     Oversized(LimitExceeded),
+    /// The call took longer than the fetcher's
+    /// [deadline](Fetcher::with_deadline), all its requests together.
+    Timeout(Duration),
 }
 
 impl FetchError {
@@ -140,6 +151,9 @@ impl fmt::Display for FetchError {
             }
             Self::Read(error) => error.fmt(f),
             Self::Oversized(exceeded) => write!(f, "refused: {exceeded}"),
+            Self::Timeout(deadline) => {
+                write!(f, "timed out after {:.1}s", deadline.as_secs_f64())
+            }
             Self::Portable(tried) if tried.is_empty() => {
                 f.write_str("portable object with no gateway to ask")
             }
@@ -170,7 +184,10 @@ pub struct Document {
     pub id: String,
     /// The URL it was finally served from, after any redirects.
     pub url: Url,
-    /// The document as it came, not yet normalised.
+    /// The document as it came, not yet normalised. A portable object's is
+    /// as its proof covers it, with its proofs: what it came with that no
+    /// proof signs, such as a `@context` after the one the proof restates,
+    /// is left out.
     pub json: Value,
 }
 
@@ -230,6 +247,8 @@ pub struct Fetcher {
     plain_http_webfinger: bool,
     /// What a document fetched may hold.
     limits: PayloadLimits,
+    /// How long one call may take, all its requests together.
+    deadline: Option<Duration>,
 }
 
 impl fmt::Debug for Fetcher {
@@ -237,6 +256,7 @@ impl fmt::Debug for Fetcher {
         f.debug_struct("Fetcher")
             .field("client", &self.client)
             .field("first_scheme", &self.first_scheme)
+            .field("deadline", &self.deadline)
             .finish_non_exhaustive()
     }
 }
@@ -252,6 +272,41 @@ impl Fetcher {
             resolver: None,
             plain_http_webfinger: false,
             limits: PayloadLimits::default(),
+            deadline: Some(DEFAULT_DEADLINE),
+        }
+    }
+
+    /// Give each call up to `deadline`, rather than [`DEFAULT_DEADLINE`], to
+    /// finish: every request it makes, the redirects it follows, the other
+    /// signature scheme it tries, WebFinger's host-meta fallback, the
+    /// gateways it asks and the response bodies it reads, together. A call
+    /// that takes longer is [`FetchError::Timeout`]. `None` leaves each
+    /// request to the client's own
+    /// [`timeout`](crate::client::ClientConfig::timeout) alone, which a
+    /// server sending a slow redirect chain can make a call take several
+    /// times over.
+    #[must_use]
+    pub fn with_deadline(mut self, deadline: Option<Duration>) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
+    /// How long one call may take, if it is bounded.
+    #[must_use]
+    pub fn deadline(&self) -> Option<Duration> {
+        self.deadline
+    }
+
+    /// `call`, unless it outlasts the deadline.
+    pub(crate) async fn within<T>(
+        &self,
+        call: impl Future<Output = Result<T, FetchError>>,
+    ) -> Result<T, FetchError> {
+        match self.deadline {
+            Some(deadline) => tokio::time::timeout(deadline, call)
+                .await
+                .map_err(|_| FetchError::Timeout(deadline))?,
+            None => call.await,
         }
     }
 
@@ -321,9 +376,21 @@ impl Fetcher {
     /// # Errors
     ///
     /// When a URL is refused, a redirect cannot be followed, the request
-    /// cannot be signed, or it fails. A response with any other status is
-    /// `Ok`.
+    /// cannot be signed, or it fails, and [`FetchError::Timeout`] past the
+    /// [deadline](Fetcher::with_deadline). A response with any other status
+    /// is `Ok`.
     pub async fn get(
+        &self,
+        url: &Url,
+        accept: &str,
+        key: Option<&SenderKey>,
+    ) -> Result<Response, FetchError> {
+        self.within(self.follow(url, accept, key)).await
+    }
+
+    /// [`Fetcher::get`], with no deadline of its own: for a call that has
+    /// one.
+    pub(crate) async fn follow(
         &self,
         url: &Url,
         accept: &str,
@@ -361,15 +428,17 @@ impl Fetcher {
     ///
     /// # Errors
     ///
-    /// When the URL is refused, the request cannot be signed, or it fails. A
-    /// response with any other status is `Ok`.
+    /// When the URL is refused, the request cannot be signed, or it fails,
+    /// and [`FetchError::Timeout`] past the
+    /// [deadline](Fetcher::with_deadline). A response with any other status
+    /// is `Ok`.
     pub async fn get_exact(
         &self,
         url: &Url,
         accept: &str,
         key: Option<&SenderKey>,
     ) -> Result<Response, FetchError> {
-        self.get_once(url, accept, key).await
+        self.within(self.get_once(url, accept, key)).await
     }
 
     /// One request, with no redirect followed; a signed one refused in its
@@ -459,7 +528,16 @@ impl Fetcher {
         url: &Url,
         key: Option<&SenderKey>,
     ) -> Result<Document, FetchError> {
-        let response = self.get(url, ACTIVITY_ACCEPT, key).await?;
+        self.within(self.fetch_document(url, key)).await
+    }
+
+    /// [`Fetcher::document`], with no deadline of its own.
+    async fn fetch_document(
+        &self,
+        url: &Url,
+        key: Option<&SenderKey>,
+    ) -> Result<Document, FetchError> {
+        let response = self.follow(url, ACTIVITY_ACCEPT, key).await?;
         let document = establish(response)?;
         self.within_limits(&document.json)?;
         Ok(document)
@@ -546,10 +624,15 @@ impl Fetcher {
     /// A portable URL, `ap` or at a gateway, is fetched with
     /// [`Fetcher::portable`] instead.
     pub async fn lookup(&self, url: &Url, key: Option<&SenderKey>) -> Result<Document, FetchError> {
+        self.within(self.look_up(url, key)).await
+    }
+
+    /// [`Fetcher::lookup`], with no deadline of its own.
+    async fn look_up(&self, url: &Url, key: Option<&SenderKey>) -> Result<Document, FetchError> {
         if let Some(uri) = ApUri::parse(url.as_str()) {
-            return self.portable(&uri, &[], key).await;
+            return self.ask_gateways(&uri, &[], key).await;
         }
-        match self.document(url, key).await {
+        match self.fetch_document(url, key).await {
             Err(FetchError::CrossOrigin { id, url: served }) => {
                 // An id with no origin names no owner to ask.
                 let Some(Origin::Web { .. }) = Origin::of(&id) else {
@@ -561,7 +644,7 @@ impl Fetcher {
                 if !matches!(own.scheme(), "http" | "https") {
                     return Err(FetchError::CrossOrigin { id, url: served });
                 }
-                self.document(&own, key).await
+                self.fetch_document(&own, key).await
             }
             other => other,
         }
@@ -579,6 +662,16 @@ impl Fetcher {
     ///
     /// [`FetchError::Portable`], with why each gateway was passed over.
     pub async fn portable(
+        &self,
+        uri: &ApUri,
+        gateways: &[&str],
+        key: Option<&SenderKey>,
+    ) -> Result<Document, FetchError> {
+        self.within(self.ask_gateways(uri, gateways, key)).await
+    }
+
+    /// [`Fetcher::portable`], with no deadline of its own.
+    async fn ask_gateways(
         &self,
         uri: &ApUri,
         gateways: &[&str],
@@ -619,10 +712,10 @@ impl Fetcher {
         key: Option<&SenderKey>,
     ) -> Result<Document, String> {
         let document = self.served_by_gateway(uri, gateway, key).await?;
-        portable::verify(&document.json, self.resolver())
+        let verified = portable::verified(&document.json, self.resolver())
             .await
             .map_err(|error| error.to_string())?;
-        Ok(document)
+        Ok(proven(document, &verified))
     }
 
     /// What `gateway` serves as `uri`, when it is ActivityPub and its `id` is
@@ -635,7 +728,7 @@ impl Fetcher {
     ) -> Result<Document, String> {
         let url = Url::parse(&uri.at_gateway(gateway)).map_err(|error| error.to_string())?;
         let response = self
-            .get(&url, PORTABLE_ACCEPT, key)
+            .follow(&url, PORTABLE_ACCEPT, key)
             .await
             .map_err(|error| error.to_string())?;
         if !(200..300).contains(&response.status) {
@@ -689,6 +782,16 @@ impl Fetcher {
         iri: &str,
         key: Option<&SenderKey>,
     ) -> Result<Document, FetchError> {
+        self.within(self.ask_for_collection(owner, iri, key)).await
+    }
+
+    /// [`Fetcher::portable_collection`], with no deadline of its own.
+    async fn ask_for_collection(
+        &self,
+        owner: &Value,
+        iri: &str,
+        key: Option<&SenderKey>,
+    ) -> Result<Document, FetchError> {
         let actor = portable::verify(owner, self.resolver())
             .await
             .map_err(|error| FetchError::Invalid(format!("owner: {error}")))?;
@@ -718,15 +821,15 @@ impl Fetcher {
                 }
             };
             let taken = if document.json.get("proof").is_some() {
-                portable::verify(&document.json, self.resolver())
+                portable::verified(&document.json, self.resolver())
                     .await
-                    .map(drop)
+                    .map(|verified| proven(document, &verified))
                     .map_err(|error| error.to_string())
             } else {
-                unsecured_collection(&document, gateway, &uri, &listed)
+                unsecured_collection(&document, gateway, &uri, &listed).map(|()| document)
             };
             match taken {
-                Ok(()) => return Ok(document),
+                Ok(document) => return Ok(document),
                 Err(why) => tried.push((gateway.clone(), why)),
             }
         }
@@ -747,6 +850,18 @@ impl Fetcher {
     /// `url` is a hashlink of another digest, and [`FetchError::Portable`],
     /// with why each place asked was passed over, when none served it.
     pub async fn portable_media(
+        &self,
+        url: &str,
+        digest: &str,
+        gateways: &[&str],
+        key: Option<&SenderKey>,
+    ) -> Result<Media, FetchError> {
+        self.within(self.ask_for_media(url, digest, gateways, key))
+            .await
+    }
+
+    /// [`Fetcher::portable_media`], with no deadline of its own.
+    async fn ask_for_media(
         &self,
         url: &str,
         digest: &str,
@@ -805,7 +920,7 @@ impl Fetcher {
             return Err(format!("not fetched: {}", url.scheme()));
         }
         let response = self
-            .get(&url, "*/*", key)
+            .follow(&url, "*/*", key)
             .await
             .map_err(|error| error.to_string())?;
         if !(200..300).contains(&response.status) {
@@ -837,6 +952,11 @@ impl Fetcher {
     /// served, and [`FetchError::Invalid`] when either is not what NodeInfo
     /// says it is.
     pub async fn nodeinfo(&self, origin: &Url) -> Result<NodeInfo, FetchError> {
+        self.within(self.ask_nodeinfo(origin)).await
+    }
+
+    /// [`Fetcher::nodeinfo`], with no deadline of its own.
+    async fn ask_nodeinfo(&self, origin: &Url) -> Result<NodeInfo, FetchError> {
         let links = origin
             .join("/.well-known/nodeinfo")
             .map_err(|error| FetchError::Invalid(error.to_string()))?;
@@ -879,7 +999,7 @@ impl Fetcher {
 
     /// The JSON object at `url`, unsigned: what servers serve to anyone.
     async fn json(&self, url: &Url) -> Result<Value, FetchError> {
-        let response = self.get(url, "application/json", None).await?;
+        let response = self.follow(url, "application/json", None).await?;
         if !(200..300).contains(&response.status) {
             return Err(FetchError::Status(response.status));
         }
@@ -918,6 +1038,17 @@ fn newer(version: &str, than: &str) -> bool {
             .collect()
     };
     parse(version) > parse(than)
+}
+
+/// A portable document whose proof held, as the proof covers it: what the
+/// document added that no proof signs, such as a `@context` after the one
+/// an `eddsa-jcs-2022` proof restates, is not handed on, and its proofs are
+/// kept so that it can be verified, and served, again.
+fn proven(document: Document, verified: &portable::Verified) -> Document {
+    Document {
+        json: verified.with_proofs_of(&document.json),
+        ..document
+    }
 }
 
 /// What [`Fetcher::document`] and [`Fetcher::document_at`] ask of a response.

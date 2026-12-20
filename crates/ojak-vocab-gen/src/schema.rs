@@ -78,6 +78,11 @@ pub struct PropertySchema {
     /// TypeScript functions that adjust a value as it is read.
     #[serde(default)]
     pub preprocessors: Vec<Preprocessor>,
+    /// Whether the property is written as an array even when it holds one
+    /// value. Not a key of the schemas' format: Ojak's additions set it,
+    /// through [`Additions::arrays`].
+    #[serde(skip)]
+    pub array: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -107,6 +112,10 @@ pub struct Preprocessor {
 #[serde(deny_unknown_fields)]
 pub struct Additions {
     pub additions: Vec<Addition>,
+    /// The IRIs of properties written as an array even when they hold one
+    /// value, because peers that read them without JSON-LD expect one.
+    #[serde(default)]
+    pub arrays: Vec<String>,
 }
 
 /// Properties added to each of the types in `to`.
@@ -137,7 +146,8 @@ pub fn load_additions(path: &Path) -> Result<Additions> {
 /// # Errors
 ///
 /// When an addition names a type no schema describes, or a property the
-/// type already has: an addition adds, and never redefines.
+/// type already has: an addition adds, and never redefines. When `arrays`
+/// names a property no schema has, or one that holds a single value.
 pub fn apply(schemas: &mut [TypeSchema], additions: &Additions) -> Result<()> {
     for addition in &additions.additions {
         for uri in &addition.to {
@@ -155,6 +165,23 @@ pub fn apply(schemas: &mut [TypeSchema], additions: &Additions) -> Result<()> {
                 }
                 schema.properties.push(property.clone());
             }
+        }
+    }
+    for uri in &additions.arrays {
+        let mut found = false;
+        for property in schemas
+            .iter_mut()
+            .flat_map(|schema| schema.properties.iter_mut())
+            .filter(|property| &property.uri == uri)
+        {
+            if property.functional {
+                bail!("{uri} holds one value, and cannot be written as an array");
+            }
+            property.array = true;
+            found = true;
+        }
+        if !found {
+            bail!("arrays names {uri}, which no schema has");
         }
     }
     Ok(())

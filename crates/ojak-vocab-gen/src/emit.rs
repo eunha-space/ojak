@@ -314,7 +314,10 @@ fn field_code(
         FieldCode {
             ty: format!("Vec<{element}>"),
             read: reader,
-            write: format!("json::put_many(&mut object, {write_keys}, &self.{field})"),
+            write: format!(
+                "json::{}(&mut object, {write_keys}, &self.{field})",
+                put_many(property)
+            ),
         }
     })
 }
@@ -356,9 +359,20 @@ fn untyped_field_code(property: &Property, name: &str, entity: bool) -> FieldCod
             ty: format!("Vec<{element}>"),
             read: format!("json::many_with(object, {keys}, {read})"),
             write: format!(
-                "json::put_many_with(&mut object, {write_keys}, &self.{field}, {write})"
+                "json::{}_with(&mut object, {write_keys}, &self.{field}, {write})",
+                put_many(property)
             ),
         }
+    }
+}
+
+/// The `json` function that writes a plural property: `put_array` when it
+/// is written as an array whatever it holds, `put_many` otherwise.
+fn put_many(property: &Property) -> &'static str {
+    if property.array {
+        "put_array"
+    } else {
+        "put_many"
     }
 }
 

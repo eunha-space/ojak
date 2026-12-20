@@ -13,8 +13,8 @@ MIT license in *LICENSE*; nothing else in this crate is.
 Provenance
 ----------
 
-Copied from Fedify [2.4.0], commit `a0002240fd95ca028b897007ae6ab505399f2cb4`
-(2026-10-01):
+Copied from Fedify [2.4.7], commit `be9708f78bd6806d4f935356324760b6fa23392a`
+(2026-12-20):
 
 | Here                 | In Fedify                              |
 | -------------------- | -------------------------------------- |
@@ -25,7 +25,7 @@ Copied from Fedify [2.4.0], commit `a0002240fd95ca028b897007ae6ab505399f2cb4`
 Each file's `$schema` still names its path in Fedify's tree; it is left as it
 was so that the copies stay byte-for-byte what Fedify released.
 
-[2.4.0]: https://github.com/fedify-dev/fedify/releases/tag/2.4.0
+[2.4.7]: https://github.com/fedify-dev/fedify/releases/tag/2.4.7
 
 
 Updating

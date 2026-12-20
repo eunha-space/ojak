@@ -654,6 +654,32 @@ pub(crate) fn put_many_with<T>(
     }
 }
 
+/// Write a property that may hold several values under each of `keys` as an
+/// array, even when it holds one, and not at all when it holds none.
+///
+/// For `attachment` and `tag`, which peers that read documents without
+/// JSON-LD expect as an array: Mastodon before 5.0 ignores an actor's lone
+/// profile field when its `attachment` is not one (Fedify #1421).
+pub(crate) fn put_array<T: ToJson>(object: &mut Map<String, Value>, keys: &[&str], values: &[T]) {
+    put_array_with(object, keys, values, T::to_json);
+}
+
+/// [`put_array`], writing each value with `write`.
+pub(crate) fn put_array_with<T>(
+    object: &mut Map<String, Value>,
+    keys: &[&str],
+    values: &[T],
+    write: fn(&T) -> Value,
+) {
+    if values.is_empty() {
+        return;
+    }
+    let value = Value::Array(values.iter().map(write).collect());
+    for key in keys {
+        object.insert((*key).to_owned(), value.clone());
+    }
+}
+
 /// Write a text property as `key` and `{key}Map`, which is how peers that do
 /// not process JSON-LD expect to find it.
 pub(crate) fn put_text(object: &mut Map<String, Value>, key: &str, text: &Text) {

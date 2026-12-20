@@ -168,7 +168,7 @@ impl Signed {
         if let Some(expires) = signature.get("expires") {
             let expires = expires
                 .as_str()
-                .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+                .and_then(crate::date_time::parse_date_time)
                 .ok_or_else(|| Error::Malformed("expires".into()))?;
             if expires.timestamp() < now {
                 return Err(Error::Invalid);
@@ -381,5 +381,67 @@ mod tests {
     #[test]
     fn times_are_written_as_mastodon_writes_them() {
         assert_eq!(timestamp(0).unwrap(), "1970-01-01T00:00:00Z");
+    }
+
+    /// `xsd:dateTime` lets seconds be left out, and so may a signer; an
+    /// `expires` written that way is read, not refused as malformed
+    /// (Fedify #1339).
+    #[test]
+    fn an_expiry_without_seconds_is_read() {
+        const KEY: &str = include_str!("../tests/fixtures/rsa-signature-2017/key.pem");
+        const VECTORS: &str = include_str!("../tests/fixtures/rsa-signature-2017/mastodon.json");
+        let vectors: Value = serde_json::from_str(VECTORS).unwrap();
+        let public_key = vectors["public_key_pem"].as_str().unwrap();
+        let registry = Registry::bundled();
+        let key = PrivateKey::from_pem(KEY).unwrap();
+        // 2026-10-02T00:00:00Z.
+        let now = 1_790_899_200;
+
+        let signed_until = |expires: &str| {
+            let document = json!({
+                "@context": "https://www.w3.org/ns/activitystreams",
+                "id": "https://m.example/users/alice#delete",
+                "type": "Delete",
+                "actor": "https://m.example/users/alice",
+                "object": "https://m.example/users/alice",
+            });
+            let mut signed = sign(
+                &registry,
+                &document,
+                "https://m.example/users/alice#main-key",
+                &key,
+                now - 60,
+                now + 60,
+            )
+            .unwrap();
+            // Signed again over an `expires` without seconds.
+            let Value::Object(members) = &mut signed else {
+                unreachable!()
+            };
+            let Some(Value::Object(mut options)) = members.remove("signature") else {
+                unreachable!()
+            };
+            options.remove("type");
+            options.remove("signatureValue");
+            options.insert("expires".into(), Value::from(expires));
+            let value = key.sign(message(&registry, &options, members).unwrap().as_bytes());
+            options.insert("type".into(), Value::from(RSA_SIGNATURE_2017));
+            options.insert("signatureValue".into(), Value::from(value));
+            members.insert("signature".into(), Value::Object(options));
+            signed
+        };
+
+        let current = signed_until("2026-10-03T00:00Z");
+        assert_eq!(verify(&registry, &current, public_key, now), Ok(()));
+        let expired = signed_until("2026-10-01T00:00Z");
+        assert_eq!(
+            verify(&registry, &expired, public_key, now),
+            Err(Error::Invalid)
+        );
+        let unreadable = signed_until("tomorrow");
+        assert_eq!(
+            verify(&registry, &unreadable, public_key, now),
+            Err(Error::Malformed("expires".into()))
+        );
     }
 }

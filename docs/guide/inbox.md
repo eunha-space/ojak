@@ -147,7 +147,9 @@ carries in itself.
 
 A portable actor, whose identity is a key, is authenticated
 by the proof on its activity alone, checked against its DID; an HTTP
-signature on the request is ignored.
+signature on the request is ignored. Its activity is read as the proof covers
+it, as a server's actor's activity taken on its proof is, and what is forwarded
+to the actor's other gateways is the activity as it came, proof and all.
 
 An activity that is not authenticated is answered 401, except a `Delete`,
 which is answered 202 and dropped: the usual reason a `Delete` does not
@@ -226,6 +228,12 @@ it from where the id says it lives, with the fetcher, which establishes it the
 same way. One with no `id` that names someone else as its author is dropped.
 An `Announce` of someone else's post, the ordinary case, arrives as a
 reference.
+
+What a kept object embeds is held to the same rule in turn, at every level:
+an `Announce` whose object is a `Create` with no `id` cannot pass on the
+`Create`'s object as the sender's word when its `id` is on another origin.
+Below eight levels of embedding, every object is reduced to its `id`, or
+dropped when it has none.
 
 Rules that need the application's data stay the listener's: that an `Undo`
 names the sender's own `Follow`, that a `Delete` names something the sender

@@ -22,6 +22,10 @@ pub struct PostgresKvStore {
 }
 
 impl PostgresKvStore {
+    /// How many expired entries [`Self::prune_expired`] deletes per
+    /// statement.
+    pub const PRUNE_BATCH: u32 = 1000;
+
     /// A store in the table `ojak_kv`.
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
@@ -80,20 +84,45 @@ impl PostgresKvStore {
         ]
     }
 
-    /// Delete expired entries.
+    /// Delete expired entries, [`Self::PRUNE_BATCH`] rows per statement,
+    /// and say how many went.
+    ///
+    /// A store that has not been pruned in a while can hold millions of
+    /// expired cache entries; one `DELETE` of them all would hold its locks
+    /// and its share of the write-ahead log until it was done. Each batch is
+    /// a statement, and a transaction, of its own.
     ///
     /// # Errors
     ///
-    /// When the database refuses.
+    /// When the database refuses. What earlier batches deleted stays deleted.
     pub async fn prune_expired(&self) -> Result<u64, KvError> {
-        let result = sqlx::query(crate::sql(format!(
-            "DELETE FROM {} WHERE expires_at <= now()",
-            self.table
-        )))
-        .execute(&self.pool)
-        .await
-        .map_err(error)?;
-        Ok(result.rows_affected())
+        self.prune_expired_in_batches(Self::PRUNE_BATCH).await
+    }
+
+    /// [`Self::prune_expired`], `batch` rows per statement (at least one).
+    ///
+    /// # Errors
+    ///
+    /// When the database refuses. What earlier batches deleted stays deleted.
+    pub async fn prune_expired_in_batches(&self, batch: u32) -> Result<u64, KvError> {
+        let batch = i64::from(batch.max(1));
+        let statement = format!(
+            "DELETE FROM {table} WHERE key IN (\
+             SELECT key FROM {table} WHERE expires_at <= now() LIMIT $1)",
+            table = self.table
+        );
+        let mut deleted = 0;
+        loop {
+            let result = sqlx::query(crate::sql(statement.clone()))
+                .bind(batch)
+                .execute(&self.pool)
+                .await
+                .map_err(error)?;
+            deleted += result.rows_affected();
+            if result.rows_affected() < batch.unsigned_abs() {
+                return Ok(deleted);
+            }
+        }
     }
 }
 

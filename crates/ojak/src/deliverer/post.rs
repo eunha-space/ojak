@@ -5,6 +5,10 @@
 //! only the other. Mastodon 4.7 does the same. The result says which scheme
 //! the peer accepted, so a caller can start there next time, and a failure
 //! says whether trying again later could help.
+//!
+//! The attempt as a whole, both requests included, has one deadline, as
+//! Fedify gives each attempt thirty seconds: a slow peer that refuses the
+//! first scheme cannot hold a delivery slot for two requests' timeouts.
 
 use crate::client::{Client, RequestError};
 use crate::sig::{Scheme, SenderKey, rfc9421, signature};
@@ -41,6 +45,15 @@ pub enum DeliveryError {
         /// The start of the response body, for the log.
         body: String,
     },
+    /// The attempt, both schemes included, was not done by its deadline:
+    /// [`DelivererConfig::attempt_timeout`](super::DelivererConfig::attempt_timeout)
+    /// in a [`Deliverer`](super::Deliverer), the client's
+    /// [`timeout`](crate::client::ClientConfig::timeout) for [`deliver`].
+    /// Tried again later, as a request that timed out is.
+    TimedOut {
+        /// The deadline it was given.
+        after: Duration,
+    },
 }
 
 impl DeliveryError {
@@ -64,7 +77,8 @@ impl DeliveryError {
             | Self::Signing(_) => true,
             Self::Request(RequestError::TooLarge | RequestError::Network(_))
             | Self::Unavailable(_)
-            | Self::Held { .. } => false,
+            | Self::Held { .. }
+            | Self::TimedOut { .. } => false,
         }
     }
 
@@ -108,6 +122,9 @@ impl fmt::Display for DeliveryError {
                 retry_after.as_secs()
             ),
             Self::Status { status, body, .. } => write!(f, "HTTP {status}: {body}"),
+            Self::TimedOut { after } => {
+                write!(f, "timed out: not delivered in {}s", after.as_secs_f32())
+            }
         }
     }
 }
@@ -116,6 +133,10 @@ impl std::error::Error for DeliveryError {}
 
 /// Deliver `body` to `inbox`, signed with `key`, trying `first` and then the
 /// other scheme if `first` is refused. Returns the scheme that was accepted.
+///
+/// Both requests together are given the client's
+/// [`timeout`](crate::client::ClientConfig::timeout), past which this is
+/// [`DeliveryError::TimedOut`].
 ///
 /// # Errors
 ///
@@ -161,10 +182,13 @@ pub async fn deliver_with_headers(
         key,
         first,
         extra,
+        client.config().timeout,
     )
     .await
 }
 
+/// One attempt: `first`, then the other scheme if `first` is refused, both
+/// within `deadline`.
 pub(super) async fn deliver_prepared(
     client: &Client,
     inbox: &Url,
@@ -172,18 +196,24 @@ pub(super) async fn deliver_prepared(
     key: &SenderKey,
     first: Scheme,
     extra: &[(String, String)],
+    deadline: Duration,
 ) -> Result<Scheme, DeliveryError> {
-    match attempt(client, inbox, body, key, first, extra).await {
-        Ok(()) => Ok(first),
-        Err(DeliveryError::Status {
-            status: 400 | 401, ..
-        }) => {
-            let second = first.other();
-            attempt(client, inbox, body, key, second, extra).await?;
-            Ok(second)
+    let both = async {
+        match attempt(client, inbox, body, key, first, extra).await {
+            Ok(()) => Ok(first),
+            Err(DeliveryError::Status {
+                status: 400 | 401, ..
+            }) => {
+                let second = first.other();
+                attempt(client, inbox, body, key, second, extra).await?;
+                Ok(second)
+            }
+            Err(error) => Err(error),
         }
-        Err(error) => Err(error),
-    }
+    };
+    tokio::time::timeout(deadline, both)
+        .await
+        .unwrap_or(Err(DeliveryError::TimedOut { after: deadline }))
 }
 
 async fn attempt(

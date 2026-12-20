@@ -220,10 +220,10 @@ pub fn integrity_proofs(
         // A proof that has expired is not a proof, and the expiry is covered by
         // the signature, so it cannot have been added by anyone else.
         if let Some(expires) = obj.get("expires").and_then(Value::as_str) {
-            match chrono::DateTime::parse_from_rfc3339(expires) {
-                Ok(deadline) if deadline.timestamp() < now => continue,
-                Err(_) => continue,
-                Ok(_) => {}
+            match crate::date_time::parse_date_time(expires) {
+                Some(deadline) if deadline.timestamp() < now => continue,
+                None => continue,
+                Some(_) => {}
             }
         }
         if let Some(vm) = obj.get("verificationMethod").and_then(Value::as_str) {
@@ -990,6 +990,18 @@ mod tests {
 
         doc["proof"]["expires"] = serde_json::json!("2999-01-01T00:00:00Z");
         assert!(extract_integrity_proof(&doc, NOW).is_some());
+    }
+
+    /// `xsd:dateTime` lets seconds be left out, and a proof whose `expires`
+    /// leaves them out is still offered, or still expired (Fedify #1339).
+    #[test]
+    fn reads_an_expiry_without_seconds() {
+        let mut doc = w3c_signed_credential();
+        doc["proof"]["expires"] = serde_json::json!("2999-01-01T10:00Z");
+        assert!(extract_integrity_proof(&doc, NOW).is_some());
+
+        doc["proof"]["expires"] = serde_json::json!("2020-01-01T10:00Z");
+        assert!(extract_integrity_proof(&doc, NOW).is_none());
     }
 
     /// A proof this module produces is one it accepts. Round-tripping is weak

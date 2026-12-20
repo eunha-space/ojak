@@ -95,8 +95,19 @@ change which gateway is the first. `portable::gateways(&actor)` reads the
 list as origins, without a trailing `/`, which Mitra refuses. The list is
 read as written, whether or not the document's contexts map `gateways`:
 tootik's actors use it without the FEP-ef61 context, and the proof covers
-the document as written. `verify_by(&document, did, resolver)`, which the inbox
-uses, checks the proof under a DID it is given, and does not ask for gateways.
+the document as written. `verify_by(&document, did, resolver)` checks the
+proof under a DID it is given, and does not ask for gateways.
+
+What a proof verifies is not always the whole document. An `eddsa-jcs-2022`
+proof may restate a `@context` that need only begin the document's, so a
+document can carry contexts after it that nothing signed, and that give the
+signed terms another meaning to a JSON-LD reader; Fedify and Mastodon fixed
+the same thing in their readers (GHSA-62r7-6m37-38m4, GHSA-g9cx-w6x4-9hmq).
+`portable::verified` and `verified_by`, which the inbox and the fetcher use,
+return what the proof covers: the document without its proofs, without a
+legacy `signature` the proof did not cover, and with the proof's own
+`@context`. `Verified::with_proofs_of(&document)` puts the proofs back on it,
+which is what to keep of an object and serve again, since it still verifies.
 
 
 Fetching
@@ -109,10 +120,12 @@ caller passes. The request is a GET to the compatible form, asking for
 signed when a key is given. A document is taken from the first gateway that
 answers with an ActivityStreams content type and a document whose canonical
 `id` is the URI asked for and whose proof verifies; a gateway that fails any
-of that is skipped, not retried. When every one fails, the error lists each
-gateway and why. `Fetcher::lookup` hands a portable URL to
-`Fetcher::portable` rather than refusing it; since it takes a `Url`, that is
-the percent-encoded spelling or the compatible one.
+of that is skipped, not retried. What comes back is the document as its proof
+covers it, with its proofs, and not what the gateway added that no proof
+signs. When every one fails, the error lists each gateway and why.
+`Fetcher::lookup` hands a portable URL to `Fetcher::portable` rather than
+refusing it; since it takes a `Url`, that is the percent-encoded spelling or
+the compatible one.
 
 No more than `portable::MAX_GATEWAYS`, five, are asked for one object. The
 hints in a URI are whoever wrote it's to choose, and without a bound one
@@ -160,7 +173,10 @@ When the activity's `actor` is portable, the HTTP signature is not asked who
 sent it. The proof is: the activity must carry one under the actor's DID,
 and the actor is then the sender. The rules after that are the ones every
 activity meets, over DID origins: the `id` has to be under the same DID, and
-anything embedded that is not is reduced to its `id`. The `blocked` hook is
+anything embedded that is not is reduced to its `id`. The activity is read,
+typed and in `vouched`, as the proof covers it; `document`, which a gateway
+keeps and forwards to the actor's other gateways, is the activity as it came.
+The `blocked` hook is
 given the actor's DID. A portable activity whose proof does not verify is
 refused with 401, `Delete` included, since unlike a server's actor a DID
 cannot have gone away; `on_unverified` sees it.
@@ -292,7 +308,7 @@ Ojak signs a portable object on its own.
 Compared with Fedify
 --------------------
 
-Fedify 2.4.0 supports FEP-ef61 too, and the two read each other's portable
+Fedify 2.4.7 supports FEP-ef61 too, and the two read each other's portable
 objects. Where they differ:
 
  -  Fedify writes portable IDs as `ap+ef61://`, in case the FEP's recommended

@@ -246,6 +246,9 @@ plus Ojak's own additions:
     anything else as JSON, since peers send types nobody listed.
  -  What reading a document into a type did not keep is reported as a
     `Loss`.
+ -  A property that may hold several values is written without an array when
+    it holds one, except `attachment` and `tag`, which are always arrays:
+    Mastodon before 5.0 ignores an actor's one profile field otherwise.
 
 `ojak_vocab::meaning` says what a post or reaction means where the fediverse
 says it several ways, such as a like, an emoji reaction, or a quote.

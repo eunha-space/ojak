@@ -129,15 +129,39 @@ pub async fn verify_by(
     did: &str,
     resolver: Option<&dyn DidResolver>,
 ) -> Result<(), PortableError> {
-    verify_document(document, did, resolver, false).await
+    verified_by(document, did, resolver).await.map(drop)
 }
 
+/// [`verify_by`], returning what the proof that holds covers, which is
+/// what is to be read of `document`: without its proofs, without a legacy
+/// Linked Data `signature` the proof did not cover, and with the proof's own
+/// `@context` when the proof restates one
+/// ([`integrity::verified_by_integrity_proof`]). An `eddsa-jcs-2022`
+/// proof's `@context` need only begin the document's, so what the document
+/// adds after it is not signed, and could give the signed terms another
+/// meaning to a JSON-LD reader.
+///
+/// # Errors
+///
+/// As [`verify_by`].
+pub async fn verified_by(
+    document: &Value,
+    did: &str,
+    resolver: Option<&dyn DidResolver>,
+) -> Result<Value, PortableError> {
+    verify_document(document, did, resolver, false)
+        .await
+        .map(|covered| covered.unwrap_or_else(|| document.clone()))
+}
+
+/// What the proof by `did` covers, for a top-level document; `None` for an
+/// `embedded` one, which is verified as it stands inside its container.
 async fn verify_document(
     document: &Value,
     did: &str,
     resolver: Option<&dyn DidResolver>,
     embedded: bool,
-) -> Result<(), PortableError> {
+) -> Result<Option<Value>, PortableError> {
     let mut last = PortableError::NoProof;
     for (proof, _, method) in integrity::integrity_proofs(document, chrono::Utc::now().timestamp())
         .into_iter()
@@ -161,12 +185,12 @@ async fn verify_document(
             }
         };
         let result = if embedded {
-            integrity::verify_embedded_integrity_proof(document, &proof, &key)
+            integrity::verify_embedded_integrity_proof(document, &proof, &key).map(|()| None)
         } else {
-            integrity::verify_object_integrity_proof(document, &proof, &key)
+            integrity::verified_by_integrity_proof(document, &proof, &key).map(Some)
         };
         match result {
-            Ok(()) => return Ok(()),
+            Ok(covered) => return Ok(covered),
             Err(error) => last = PortableError::Invalid(error.to_string()),
         }
     }
@@ -208,6 +232,7 @@ pub(crate) async fn verify_embedded(
                         }
                         verify_document(value, uri.did(), resolver, true)
                             .await
+                            .map(drop)
                             .map_err(|error| format!("embedded proof: {error}"))?;
                     }
                     if embedded || root_did == Some(uri.did()) {
@@ -241,6 +266,46 @@ pub async fn verify(
     document: &Value,
     resolver: Option<&dyn DidResolver>,
 ) -> Result<ApUri, PortableError> {
+    verified(document, resolver)
+        .await
+        .map(|verified| verified.id)
+}
+
+/// A portable document [`verified`]: its `id`, and what its proof covers.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Verified {
+    /// The document's `id`.
+    pub id: ApUri,
+    /// The document as the proof that holds covers it, which is what is to
+    /// be read of it: without its proofs, and with the proof's own
+    /// `@context` when the proof restates one ([`verified_by`]).
+    pub covered: Value,
+}
+
+impl Verified {
+    /// What the proof covers, with `document`'s proofs as they came: what
+    /// to keep of a portable object and serve again, since it still
+    /// verifies, without what the document added that no proof signs.
+    #[must_use]
+    pub fn with_proofs_of(&self, document: &Value) -> Value {
+        let mut kept = self.covered.clone();
+        if let (Some(members), Some(proof)) = (kept.as_object_mut(), document.get("proof")) {
+            members.insert("proof".to_owned(), proof.clone());
+        }
+        kept
+    }
+}
+
+/// [`verify`], returning with the `id` what the proof covers.
+///
+/// # Errors
+///
+/// As [`verify`].
+pub async fn verified(
+    document: &Value,
+    resolver: Option<&dyn DidResolver>,
+) -> Result<Verified, PortableError> {
     let id = document
         .get("id")
         .and_then(Value::as_str)
@@ -264,8 +329,8 @@ pub async fn verify(
             return Err(PortableError::NoGateways);
         }
     }
-    verify_by(document, id.did(), resolver).await?;
-    Ok(id)
+    let covered = verified_by(document, id.did(), resolver).await?;
+    Ok(Verified { id, covered })
 }
 
 /// The gateways an actor document lists, in order, as origins: without the

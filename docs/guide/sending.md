@@ -110,6 +110,13 @@ Delivery:
     in one process;
  -  starts with draft-cavage by default, tries the other scheme on a 400
     or 401, and remembers the successful scheme per host;
+ -  gives each attempt, both schemes included, thirty seconds, as Fedify
+    does, so that a slow inbox refusing the first scheme cannot hold a slot
+    for two requests' timeouts.  An attempt past it is
+    `DeliveryError::TimedOut` and retried as a timeout is.
+    `DelivererConfig::attempt_timeout` sets it; keep it well under
+    `DelivererConfig::lease`, or a delivery still being sent is claimed again
+    and may be sent twice;
  -  returns typed errors, so whether a failure is worth retrying is a
     variant, not a substring of a message.
 
@@ -145,13 +152,24 @@ pooled HTTP client, `ojak::client::Client`, which:
     internal address after it passes the check;
  -  follows a GET's redirects itself, checking and re-signing each hop, up to
     three, and never follows a POST's;
- -  bounds response size, at 1 MiB, and time.
+ -  refuses a URL with a username or password in it, whether asked for or
+    redirected to, as Fedify does;
+ -  bounds response size, at 1 MiB, and time;
+ -  ignores the `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` environment
+    variables.
 
 The ranges it refuses are those Mastodon's `PrivateAddressCheck` refuses,
 the NAT64 and 6to4 prefixes included whatever address they carry.  For
 development against servers on your own network, or a server reaching the
 internet through NAT64, allow that network with `ClientConfig::allow_private`,
 as a Mastodon server names it in `ALLOWED_PRIVATE_ADDRESSES`.
+
+A proxy resolves the names it is asked for itself, so a request sent through
+one skips the check on the addresses a name resolves to: only literal
+addresses and redirects are still checked.  That is why the client reads no
+proxy from the environment.  An application that has to send through one
+names it with `ClientConfig::proxy`, and leaves refusing private addresses to
+the proxy.
 
 What is not a document, such as a link's preview page or a media file, an
 application can fetch through the same guard and read itself, as a stream if
@@ -196,6 +214,16 @@ with `Fetcher::with_payload_limits`: one with an object over them is
 gateway. The client bounds the response itself, at 1 MiB, before it is read
 as JSON at all. With the `metrics` feature each refusal is counted in
 `ojak_payloads_refused_total`, labelled `source="fetch"`.
+
+Each call to a `Fetcher` has ten seconds, `fetch::DEFAULT_DEADLINE`, to
+finish, as Fedify gives its document loader, WebFinger and NodeInfo calls:
+every request the call makes, the redirects it follows, the other signature
+scheme it tries, WebFinger's host-meta fallback, the gateways it asks for a
+portable object and the response bodies it reads, together.  A call that takes
+longer is `FetchError::Timeout`.  The client's own timeout, 30 seconds a
+request, bounds each request alone, so without the deadline a server answering
+slowly through a chain of redirects could hold one call for minutes.
+`Fetcher::with_deadline` sets another, and `None` leaves only the client's.
 
 A URL someone pastes is more often a web page than a document.  A server
 that serves its pages and its objects at different paths names the object

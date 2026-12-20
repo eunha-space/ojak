@@ -3,7 +3,8 @@
 use ojak_vocab::{
     Iri, Reference, Registry,
     generated::{
-        AnyActor, AnyObject, Create, Follow, Image, LinkOrIri, Note, Person, QuoteRequest,
+        AnyActor, AnyObject, Create, Follow, Image, LinkOrIri, LinkOrObject,
+        LinkOrObjectOrPropertyValue, Mention, Note, Person, PropertyValue, QuoteRequest,
     },
     json::{ProofPurpose, Text},
     read, write,
@@ -271,4 +272,52 @@ fn what_ojak_writes_reads_back_the_same() {
     assert!(embedded.get("@context").is_none());
     let deserialized: Note = serde_json::from_value(embedded).expect("deserialize");
     assert_eq!(deserialized, note);
+}
+
+/// Mastodon before 5.0 ignores an actor's one profile field unless its
+/// `attachment` is an array (Fedify #1421), so one attachment, and one tag,
+/// is written as an array of one.
+#[test]
+fn one_attachment_or_tag_is_written_as_an_array() {
+    let field = PropertyValue {
+        name: Text {
+            value: Some("Website".into()),
+            ..Text::default()
+        },
+        value: Text {
+            value: Some("https://ojak.example/".into()),
+            ..Text::default()
+        },
+    };
+    let person = Person {
+        id: Some(iri("https://ojak.example/users/alice")),
+        attachments: vec![LinkOrObjectOrPropertyValue::PropertyValue(Box::new(field))],
+        tags: vec![LinkOrObject::Mention(Box::new(Mention {
+            href: Some(iri("https://mastodon.example/users/bob")),
+            ..Mention::default()
+        }))],
+        // Other plural properties still write one value without an array.
+        tos: vec![AnyObject::Iri(iri(PUBLIC))],
+        ..Person::default()
+    };
+
+    let written = write(&person);
+    let attachments = written["attachment"].as_array().expect("an array");
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0]["type"], "PropertyValue");
+    assert_eq!(attachments[0]["name"], "Website");
+    let tags = written["tag"].as_array().expect("an array");
+    assert_eq!(tags.len(), 1);
+    assert_eq!(tags[0]["type"], "Mention");
+    assert_eq!(written["to"], json!(PUBLIC));
+
+    let read_back = read::<Person>(&registry(), &written)
+        .expect("read")
+        .into_value();
+    assert_eq!(read_back, person);
+
+    // None is still not written at all.
+    let bare = write(&Person::default());
+    assert!(bare.get("attachment").is_none());
+    assert!(bare.get("tag").is_none());
 }

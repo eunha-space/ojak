@@ -54,8 +54,8 @@ pub struct Received<T> {
     /// for an application whose handlers read JSON. An activity taken on its
     /// Linked Data signature is here as JSON-LD reads it, in ojak's spelling,
     /// since that and not its sender's spelling is what the signature covers.
-    /// One a server's actor sent, taken on its integrity proof, is here as
-    /// the proof covers it: without its proofs, and with the proof's own
+    /// One taken on its integrity proof, a portable actor's or a server's
+    /// actor's, is here as the proof covers it: without its proofs, and with the proof's own
     /// `@context` when the proof restates one, since what the document adds
     /// after it is not signed.
     pub vouched: Value,
@@ -274,21 +274,29 @@ fn ids(value: Option<&Value>) -> Vec<&str> {
     }
 }
 
+/// How deep in an activity's `object` embedded objects are kept: one nested
+/// deeper is reduced to its `id`, or dropped when it has none. Nothing the
+/// fediverse sends needs more than a few levels.
+const MAX_EMBEDDED_DEPTH: usize = 8;
+
 /// Reduce what the activity embeds to what `sender` can vouch for: an object
 /// whose `id`, or any author it names, is on another origin is replaced by
 /// its `id`, for the listener to fetch from its owner; one with no `id` that
-/// names such an author is dropped.
+/// names such an author is dropped. What a kept object embeds is held to the
+/// same rule, however deep, so that an object the sender can vouch for
+/// cannot carry one it cannot: an `Announce` of an `id`-less `Create` does
+/// not pass on the `Create`'s object as the sender's word.
 pub(super) fn reduce(activity: &mut Value, sender: &Url) {
     if let Some(object) = activity.get_mut("object") {
-        reduce_value(object, sender);
+        reduce_value(object, sender, 1);
     }
 }
 
-fn reduce_value(value: &mut Value, sender: &Url) {
+fn reduce_value(value: &mut Value, sender: &Url, depth: usize) {
     match value {
         Value::Array(items) => {
             for item in items.iter_mut() {
-                reduce_value(item, sender);
+                reduce_value(item, sender, depth);
             }
             items.retain(|item| !item.is_null());
         }
@@ -298,12 +306,27 @@ fn reduce_value(value: &mut Value, sender: &Url) {
                     .into_iter()
                     .all(|author| same_origin(author, sender.as_str()))
             });
-            match object.get("id").and_then(Value::as_str) {
-                Some(id) if !(authors_vouched && same_origin(id, sender.as_str())) => {
+            let too_deep = depth > MAX_EMBEDDED_DEPTH;
+            // `@id` is how a sender that spells its keywords out writes one.
+            let id = ["id", "@id"]
+                .iter()
+                .find_map(|key| object.get(*key).and_then(Value::as_str));
+            match id {
+                Some(id) if too_deep || !(authors_vouched && same_origin(id, sender.as_str())) => {
                     *value = Value::String(id.to_owned());
                 }
-                None if !authors_vouched => *value = Value::Null,
-                _ => {}
+                None if too_deep || !authors_vouched => *value = Value::Null,
+                _ => {
+                    // Kept: what it embeds is checked in turn, and what is
+                    // dropped of it goes with its key.
+                    object.retain(|key, member| {
+                        if key == "@context" || !(member.is_object() || member.is_array()) {
+                            return true;
+                        }
+                        reduce_value(member, sender, depth + 1);
+                        !member.is_null()
+                    });
+                }
             }
         }
         _ => {}
@@ -710,9 +733,16 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
         // A portable actor is vouched for by its key alone: the HTTP
         // signature, if there is one, is the gateway's that sent it.
         vouched_by = VouchedBy::Proof;
-        match crate::portable::verify_by(&document, uri.did(), resolver).await {
-            Ok(()) => match Url::parse(&uri.encoded()) {
-                Ok(sender) => sender,
+        match crate::portable::verified_by(&document, uri.did(), resolver).await {
+            Ok(covered) => match Url::parse(&uri.encoded()) {
+                Ok(sender) => {
+                    // Read as the proof covers it, as a server's actor's
+                    // activity taken on its proof is; what is forwarded to
+                    // the actor's other gateways is still the activity as it
+                    // came, proof and all.
+                    proven = Some(covered);
+                    sender
+                }
                 Err(error) => return status(StatusCode::BAD_REQUEST, &error.to_string()),
             },
             Err(unproven) => {
@@ -1434,5 +1464,138 @@ mod tests {
         let mut activity = json!({"type": "Create", "object": object.clone()});
         reduce(&mut activity, &sender());
         assert_eq!(activity["object"], object);
+    }
+
+    /// An object the sender vouches for cannot carry one it does not: what
+    /// it embeds is reduced in turn (Fedify's GHSA-r388-57j3-5fgp).
+    #[test]
+    fn what_a_kept_object_embeds_is_held_to_the_same_rule() {
+        // An `Announce` of a `Create` with no id, by the sender, embedding
+        // a post on another origin.
+        let mut activity = json!({
+            "type": "Announce",
+            "actor": "https://a.example/users/alice",
+            "object": {
+                "type": "Create",
+                "actor": "https://a.example/users/alice",
+                "object": {
+                    "id": "https://victim.example/notes/1",
+                    "type": "Note",
+                    "content": "forged"
+                }
+            }
+        });
+        reduce(&mut activity, &sender());
+        assert_eq!(
+            activity["object"]["object"],
+            "https://victim.example/notes/1"
+        );
+
+        // The same, with an id on the sender's origin, and deeper, in an
+        // array, and spelt `@id`.
+        let mut activity = json!({
+            "type": "Create",
+            "object": {
+                "id": "https://a.example/notes/1",
+                "type": "Note",
+                "attributedTo": "https://a.example/users/alice",
+                "attachment": [{
+                    "type": "Document",
+                    "inReplyTo": {"@id": "https://victim.example/notes/2", "content": "forged"}
+                }],
+                "quote": {
+                    "id": "https://a.example/notes/0",
+                    "attributedTo": "https://a.example/users/alice",
+                    "quote": {
+                        "id": "https://victim.example/notes/3",
+                        "attributedTo": "https://a.example/users/alice",
+                        "content": "forged"
+                    }
+                }
+            }
+        });
+        reduce(&mut activity, &sender());
+        let object = &activity["object"];
+        assert_eq!(
+            object["attachment"][0]["inReplyTo"],
+            "https://victim.example/notes/2"
+        );
+        assert_eq!(object["quote"]["id"], "https://a.example/notes/0");
+        assert_eq!(object["quote"]["quote"], "https://victim.example/notes/3");
+
+        // An embedded object with no id that names an author elsewhere is
+        // dropped, key and all, or from its array.
+        let mut activity = json!({
+            "type": "Create",
+            "object": {
+                "id": "https://a.example/notes/4",
+                "attributedTo": "https://a.example/users/alice",
+                "preview": {"type": "Note", "attributedTo": "https://victim.example/users/eve"},
+                "attachment": [
+                    {"type": "Note", "actor": "https://victim.example/users/eve"},
+                    {"type": "Image", "url": "https://a.example/media/1.png"}
+                ]
+            }
+        });
+        reduce(&mut activity, &sender());
+        assert!(activity["object"].get("preview").is_none());
+        assert_eq!(
+            activity["object"]["attachment"],
+            json!([{"type": "Image", "url": "https://a.example/media/1.png"}])
+        );
+    }
+
+    /// What a sender's own post embeds of its own is kept as it is: tags,
+    /// attachments, emoji and a collection of its replies.
+    #[test]
+    fn what_the_sender_vouches_for_is_kept_at_every_level() {
+        let object = json!({
+            "@context": ["https://www.w3.org/ns/activitystreams", {"Hashtag": "as:Hashtag"}],
+            "id": "https://a.example/notes/5",
+            "type": "Note",
+            "attributedTo": "https://a.example/users/alice",
+            "contentMap": {"en": "mine"},
+            "tag": [
+                {"type": "Mention", "href": "https://b.example/users/bob", "name": "@bob@b.example"},
+                {"type": "Hashtag", "href": "https://a.example/tags/x", "name": "#x"},
+                {
+                    "id": "https://a.example/emojis/1",
+                    "type": "Emoji",
+                    "name": ":blob:",
+                    "icon": {"type": "Image", "url": "https://a.example/emoji.png"}
+                }
+            ],
+            "attachment": [{"type": "Document", "mediaType": "image/png", "url": "https://a.example/1.png"}],
+            "replies": {
+                "id": "https://a.example/notes/5/replies",
+                "type": "Collection",
+                "first": {
+                    "type": "CollectionPage",
+                    "partOf": "https://a.example/notes/5/replies",
+                    "items": ["https://b.example/notes/6"]
+                }
+            }
+        });
+        let mut activity = json!({"type": "Create", "object": object.clone()});
+        reduce(&mut activity, &sender());
+        assert_eq!(activity["object"], object);
+    }
+
+    #[test]
+    fn embedding_is_bounded() {
+        let mut nested = json!({"id": "https://a.example/notes/deepest"});
+        for n in 0..MAX_EMBEDDED_DEPTH + 2 {
+            nested = json!({"id": format!("https://a.example/notes/{n}"), "inReplyTo": nested});
+        }
+        let mut activity = json!({"type": "Create", "object": nested});
+        reduce(&mut activity, &sender());
+        let mut level = &activity["object"];
+        let mut depth = 1;
+        while let Some(next) = level.get("inReplyTo") {
+            level = next;
+            depth += 1;
+        }
+        assert!(level.is_string(), "{level}");
+        assert_eq!(depth, MAX_EMBEDDED_DEPTH + 1);
     }
 }

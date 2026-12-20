@@ -16,6 +16,7 @@ use ojak::sig::verification::{self, Key, Request};
 use ojak::sig::{Scheme, SenderKey};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use url::Url;
 
 const PRIVATE_KEY: &str = include_str!("../src/testing/rfc9421_test_key_rsa.pem");
@@ -44,6 +45,8 @@ struct Server {
     only_rfc9421: bool,
     /// Refuse a request that is not signed.
     authorized_fetch: bool,
+    /// How long to take over each answer, as a slow server does.
+    delay: Duration,
 }
 
 impl Server {
@@ -106,6 +109,7 @@ async fn handle(
 ) -> Response {
     let seen = check(&uri, &headers);
     server.seen.lock().unwrap().push(seen.clone());
+    tokio::time::sleep(server.delay).await;
     if server.authorized_fetch && !seen.verified {
         return StatusCode::UNAUTHORIZED.into_response();
     }
@@ -125,6 +129,11 @@ async fn handle(
         // A profile page's address, redirected to the actor.
         "@bob" => redirect("/users/bob"),
         "loop" => redirect("/loop"),
+        // A chain of redirects to bob: `chain/3` is three hops from him.
+        chain if chain.starts_with("chain/") => match chain["chain/".len()..].parse::<u32>() {
+            Ok(0) | Err(_) => redirect("/users/bob"),
+            Ok(n) => redirect(&format!("/chain/{}", n - 1)),
+        },
         "private" => redirect("http://10.0.0.1/users/bob"),
         // Served from 127.0.0.1, claiming to be from localhost.
         "impostor" => activity(json!({
@@ -188,6 +197,25 @@ async fn handle(
         )
             .into_response(),
         "gone" => StatusCode::GONE.into_response(),
+        ".well-known/nodeinfo" => (
+            [("content-type", "application/json")],
+            json!({"links": [{
+                "rel": "http://nodeinfo.diaspora.software/ns/schema/2.1",
+                "href": "/nodeinfo/2.1",
+            }]})
+            .to_string(),
+        )
+            .into_response(),
+        "nodeinfo/2.1" => (
+            [("content-type", "application/json")],
+            json!({
+                "version": "2.1",
+                "software": {"name": "ojak-test", "version": "1.0.0"},
+                "protocols": ["activitypub"],
+            })
+            .to_string(),
+        )
+            .into_response(),
         // A host that answers WebFinger only where its host-meta says.
         ".well-known/host-meta" => (
             [("content-type", "application/xrd+xml")],
@@ -568,4 +596,136 @@ async fn webfinger_falls_back_to_the_host_meta_template() {
     let carol = ojak::webfinger::Address::parse(&format!("carol@{host}")).unwrap();
     let error = fetcher.webfinger(&carol).await.unwrap_err();
     assert_eq!(error.status(), Some(404));
+}
+
+/// A fetcher whose calls have `deadline`.
+fn with_deadline(deadline: Option<Duration>) -> Fetcher {
+    fetcher().with_deadline(deadline)
+}
+
+/// A server slow enough that a call making several requests to it outlasts a
+/// deadline that each request alone keeps to.
+fn slow() -> Server {
+    Server {
+        delay: Duration::from_millis(300),
+        ..Server::default()
+    }
+}
+
+#[test]
+fn a_call_has_ten_seconds_by_default() {
+    assert_eq!(fetcher().deadline(), Some(ojak::fetch::DEFAULT_DEADLINE));
+    assert_eq!(ojak::fetch::DEFAULT_DEADLINE, Duration::from_secs(10));
+    assert_eq!(with_deadline(None).deadline(), None);
+}
+
+/// The deadline is the call's, redirects included: four requests of 300 ms
+/// each outlast one second, though each keeps well within the client's
+/// timeout.
+#[tokio::test]
+async fn a_deadline_bounds_a_call_and_all_its_redirects() {
+    let server = slow();
+    let base = serve(server.clone()).await;
+    let url = base.join("chain/2").unwrap();
+
+    let started = Instant::now();
+    let error = with_deadline(Some(Duration::from_secs(1)))
+        .document(&url, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, FetchError::Timeout(deadline) if deadline == Duration::from_secs(1)),
+        "{error}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(error.to_string().contains("timed out"), "{error}");
+
+    // `lookup`, `get` and `unverified_json` are bounded alike.
+    let fetcher = with_deadline(Some(Duration::from_millis(500)));
+    assert!(matches!(
+        fetcher.lookup(&url, None).await,
+        Err(FetchError::Timeout(_))
+    ));
+    assert!(matches!(
+        fetcher.get(&url, "application/activity+json", None).await,
+        Err(FetchError::Timeout(_))
+    ));
+    assert!(matches!(
+        fetcher.unverified_json(&url, None).await,
+        Err(FetchError::Timeout(_))
+    ));
+
+    // With room enough, or none set, the same call finishes.
+    let document = with_deadline(Some(Duration::from_secs(5)))
+        .document(&url, None)
+        .await
+        .unwrap();
+    assert_eq!(document.json["preferredUsername"], "bob");
+    let document = with_deadline(None).document(&url, None).await.unwrap();
+    assert_eq!(document.json["preferredUsername"], "bob");
+}
+
+/// A signed request refused in its first scheme is tried in the other within
+/// the same deadline.
+#[tokio::test]
+async fn a_deadline_bounds_a_retry_in_the_other_scheme() {
+    let server = Server {
+        only_rfc9421: true,
+        delay: Duration::from_millis(300),
+        ..Server::default()
+    };
+    let base = serve(server.clone()).await;
+    let url = base.join("users/bob").unwrap();
+    let error = with_deadline(Some(Duration::from_millis(450)))
+        .document_at(&url, Some(&key()))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, FetchError::Timeout(_)), "{error}");
+}
+
+/// WebFinger's host-meta fallback is part of the one call: three requests of
+/// 300 ms outlast 700 ms.
+#[tokio::test]
+async fn a_deadline_bounds_webfinger_and_its_host_meta_fallback() {
+    let base = serve(slow()).await;
+    let host = base.host_str().unwrap().to_owned() + ":" + &base.port().unwrap().to_string();
+    let alice = ojak::webfinger::Address::parse(&format!("alice@{host}")).unwrap();
+
+    let error = with_deadline(Some(Duration::from_millis(700)))
+        .with_plain_http_webfinger(true)
+        .webfinger(&alice)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, FetchError::Timeout(_)), "{error}");
+
+    let found = with_deadline(Some(Duration::from_secs(5)))
+        .with_plain_http_webfinger(true)
+        .webfinger(&alice)
+        .await
+        .unwrap();
+    assert_eq!(
+        found.subject.as_deref(),
+        Some(&*format!("acct:alice@{host}"))
+    );
+}
+
+/// NodeInfo's two requests, its links and its document, share one deadline.
+#[tokio::test]
+async fn a_deadline_bounds_nodeinfo() {
+    let base = serve(slow()).await;
+    let error = with_deadline(Some(Duration::from_millis(450)))
+        .nodeinfo(&base)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, FetchError::Timeout(_)), "{error}");
+
+    let nodeinfo = with_deadline(Some(Duration::from_secs(5)))
+        .nodeinfo(&base)
+        .await
+        .unwrap();
+    assert_eq!(nodeinfo.software.name, "ojak-test");
 }

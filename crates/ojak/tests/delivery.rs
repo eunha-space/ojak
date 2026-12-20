@@ -1280,3 +1280,97 @@ async fn a_401_is_final_for_a_sender_that_is_gone() {
         "a 401 to a sender who is here is retried"
     );
 }
+
+/// Serve an inbox at `/inbox` that waits `delay` before each answer and
+/// answers `status`, returning its URL.
+async fn serve_slow(delay: Duration, status: StatusCode) -> (Url, Arc<Mutex<usize>>) {
+    let requests: Arc<Mutex<usize>> = Arc::default();
+    let counting = requests.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/inbox",
+        post(move || {
+            let counting = counting.clone();
+            async move {
+                *counting.lock().unwrap() += 1;
+                tokio::time::sleep(delay).await;
+                status
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (
+        Url::parse(&format!("http://{address}/inbox")).unwrap(),
+        requests,
+    )
+}
+
+/// The retry in the other scheme shares the first request's deadline: an
+/// inbox that refuses each scheme slowly does not get the timeout twice.
+#[tokio::test]
+async fn both_schemes_share_one_deadline() {
+    let (url, requests) = serve_slow(Duration::from_millis(400), StatusCode::UNAUTHORIZED).await;
+    let client = Client::new(ClientConfig {
+        allow_private: vec!["127.0.0.0/8".parse().unwrap()],
+        timeout: Duration::from_millis(600),
+        ..ClientConfig::default()
+    })
+    .unwrap();
+
+    let started = std::time::Instant::now();
+    let error = delivery::deliver(&client, &url, b"{}", &key(), Scheme::DraftCavage)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, DeliveryError::TimedOut { after } if after == Duration::from_millis(600)),
+        "{error}"
+    );
+    assert!(!error.is_permanent(), "a timeout is tried again");
+    assert!(
+        started.elapsed() < Duration::from_millis(790),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(*requests.lock().unwrap(), 2, "the second scheme was tried");
+}
+
+/// An attempt that outlasts `attempt_timeout` is retried as a timeout is,
+/// and gives its slot back when its deadline passes rather than when the
+/// client's own timeout would.
+#[tokio::test]
+async fn an_attempt_past_its_deadline_is_retried() {
+    let (url, requests) = serve_slow(Duration::from_secs(60), StatusCode::ACCEPTED).await;
+    let attempts: Arc<Mutex<Vec<DeliveryAttempt>>> = Arc::default();
+    let seen = attempts.clone();
+    let config = DelivererConfig {
+        attempt_timeout: Duration::from_millis(200),
+        ..fast()
+    };
+    let deliverer = Deliverer::new(MemoryQueue::new(), Keys, client(), config)
+        .on_attempt(move |attempt| seen.lock().unwrap().push(attempt.clone()));
+
+    deliverer.send("alice", &json!({}), [url]).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), deliverer.run_once())
+        .await
+        .expect("the attempt ends at its deadline")
+        .unwrap();
+
+    assert_eq!(*requests.lock().unwrap(), 1);
+    let records = deliverer.queue().records();
+    assert!(!records[0].complete && !records[0].failed, "retried");
+    assert_eq!(records[0].job.attempts, 1);
+    let attempts = attempts.lock().unwrap();
+    let AttemptOutcome::Failed {
+        status,
+        permanent,
+        error,
+    } = &attempts[0].outcome
+    else {
+        panic!("{:?}", attempts[0].outcome);
+    };
+    assert_eq!(*status, None);
+    assert!(!permanent);
+    assert!(error.contains("timed out"), "{error}");
+}

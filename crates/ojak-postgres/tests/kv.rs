@@ -92,3 +92,58 @@ async fn pruning_removes_only_what_has_expired() {
     assert_eq!(store.get(&["forever"]).await.expect("get"), Some(json!(3)));
     drop_table(&pool, "ojak_kv_prune").await;
 }
+
+/// More expired entries than one batch holds are all pruned, a batch at a
+/// time, and nothing that has not expired goes with them.
+#[tokio::test]
+#[ignore = "needs OJAK_TEST_DATABASE_URL"]
+async fn pruning_deletes_in_batches_until_nothing_has_expired() {
+    let pool = pool().await;
+    let store = scratch(&pool, "ojak_kv_prune_batches").await;
+    sqlx::query(sqlx::AssertSqlSafe(
+        "INSERT INTO ojak_kv_prune_batches (key, value, expires_at) \
+         SELECT '[\"gone\",\"' || n || '\"]', '1', now() - interval '1 minute' \
+         FROM generate_series(1, 2500) AS n"
+            .to_owned(),
+    ))
+    .execute(&pool)
+    .await
+    .expect("insert expired");
+    store
+        .set(&["long"], json!(2), Some(Duration::from_secs(3600)))
+        .await
+        .expect("set long");
+    store.set(&["forever"], json!(3), None).await.expect("set");
+
+    // 2500 is two full batches of 1000 and one of 500.
+    assert_eq!(store.prune_expired().await.expect("prune"), 2500);
+    assert_eq!(store.prune_expired().await.expect("prune again"), 0);
+    // A batch exactly as large as what has expired takes one more, empty,
+    // statement to find that nothing is left.
+    sqlx::query(sqlx::AssertSqlSafe(
+        "INSERT INTO ojak_kv_prune_batches (key, value, expires_at) \
+         SELECT '[\"gone\",\"' || n || '\"]', '1', now() - interval '1 minute' \
+         FROM generate_series(1, 6) AS n"
+            .to_owned(),
+    ))
+    .execute(&pool)
+    .await
+    .expect("insert expired");
+    assert_eq!(
+        store
+            .prune_expired_in_batches(3)
+            .await
+            .expect("prune by threes"),
+        6
+    );
+    let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(
+        "SELECT count(*) FROM ojak_kv_prune_batches".to_owned(),
+    ))
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!(left, 2);
+    assert_eq!(store.get(&["long"]).await.expect("get"), Some(json!(2)));
+    assert_eq!(store.get(&["forever"]).await.expect("get"), Some(json!(3)));
+    drop_table(&pool, "ojak_kv_prune_batches").await;
+}

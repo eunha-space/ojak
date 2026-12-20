@@ -134,6 +134,9 @@ pub struct Property {
     pub hook: Option<Hook>,
     /// Whether the property's values are sent without a `type`.
     pub untyped: bool,
+    /// Whether the property is written as an array even when it holds one
+    /// value.
+    pub array: bool,
     /// The name of the type that declared the property.
     pub declared_by: String,
 }
@@ -372,6 +375,7 @@ fn analyse(
         fallback_keys,
         hook,
         untyped: property.untyped,
+        array: property.array,
         declared_by: declared_by.name.clone(),
     })
 }

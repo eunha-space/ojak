@@ -561,6 +561,15 @@ pub struct DelivererConfig {
     /// its cool-off ends, rather than only what the retry policy says. On
     /// unless turned off; Mastodon, for one, retries on its schedule alone.
     pub wait_as_asked: bool,
+    /// How long one attempt at a delivery may take, the retry in the other
+    /// signature scheme included, before it is given up on as
+    /// [`DeliveryError::TimedOut`] and retried as a timeout is: thirty
+    /// seconds unless given, as Fedify gives it.
+    ///
+    /// Each of a portable inbox's gateways is given its own. Keep it well
+    /// under [`lease`](Self::lease): a delivery still being sent when its
+    /// lease lapses is claimed again, and may be sent twice.
+    pub attempt_timeout: Duration,
 }
 
 /// Where sends to few inboxes go, and how few is few.
@@ -590,6 +599,7 @@ impl Default for DelivererConfig {
             low_priority: None,
             permanent_if_sender_gone: |_| false,
             wait_as_asked: true,
+            attempt_timeout: Duration::from_secs(30),
         }
     }
 }
@@ -1380,7 +1390,16 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
             .get(&host)
             .copied()
             .unwrap_or(self.config.first_scheme);
-        let result = post::deliver_prepared(&self.client, target, body, key, first, extra).await;
+        let result = post::deliver_prepared(
+            &self.client,
+            target,
+            body,
+            key,
+            first,
+            extra,
+            self.config.attempt_timeout,
+        )
+        .await;
         drop(shared_permit);
         drop(permit);
         if let Some((breaker, key)) = &breaker {

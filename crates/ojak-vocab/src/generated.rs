@@ -185,7 +185,7 @@ impl FromJson for Accept {
 impl ToJson for Accept {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -209,7 +209,7 @@ impl ToJson for Accept {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -437,7 +437,7 @@ impl FromJson for Activity {
 impl ToJson for Activity {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -461,7 +461,7 @@ impl ToJson for Activity {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -673,7 +673,7 @@ impl FromJson for Add {
 impl ToJson for Add {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -697,7 +697,7 @@ impl ToJson for Add {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -898,7 +898,7 @@ impl FromJson for Agreement {
 impl ToJson for Agreement {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -922,7 +922,7 @@ impl ToJson for Agreement {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -1131,7 +1131,7 @@ impl FromJson for Announce {
 impl ToJson for Announce {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -1155,7 +1155,7 @@ impl ToJson for Announce {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -1354,7 +1354,7 @@ impl FromJson for AnnounceAuthorization {
 impl ToJson for AnnounceAuthorization {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -1378,7 +1378,7 @@ impl ToJson for AnnounceAuthorization {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -1592,7 +1592,7 @@ impl FromJson for AnnounceRequest {
 impl ToJson for AnnounceRequest {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -1616,7 +1616,7 @@ impl ToJson for AnnounceRequest {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -1951,7 +1951,7 @@ impl FromJson for Application {
 impl ToJson for Application {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -1975,7 +1975,7 @@ impl ToJson for Application {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -2223,7 +2223,7 @@ impl FromJson for Arrive {
 impl ToJson for Arrive {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -2247,7 +2247,7 @@ impl ToJson for Arrive {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -2452,7 +2452,7 @@ impl FromJson for Article {
 impl ToJson for Article {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -2476,7 +2476,7 @@ impl ToJson for Article {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -2692,7 +2692,7 @@ impl FromJson for Audio {
 impl ToJson for Audio {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -2716,7 +2716,7 @@ impl ToJson for Audio {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -2934,7 +2934,7 @@ impl FromJson for Block {
 impl ToJson for Block {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -2958,7 +2958,7 @@ impl ToJson for Block {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -3164,7 +3164,7 @@ impl FromJson for ChatMessage {
 impl ToJson for ChatMessage {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -3188,7 +3188,7 @@ impl ToJson for ChatMessage {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -3430,7 +3430,7 @@ impl FromJson for Collection {
 impl ToJson for Collection {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -3454,7 +3454,7 @@ impl ToJson for Collection {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -3735,7 +3735,7 @@ impl FromJson for CollectionPage {
 impl ToJson for CollectionPage {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -3759,7 +3759,7 @@ impl ToJson for CollectionPage {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -4065,7 +4065,7 @@ impl FromJson for Create {
 impl ToJson for Create {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -4089,7 +4089,7 @@ impl ToJson for Create {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -4430,7 +4430,7 @@ impl FromJson for Delete {
 impl ToJson for Delete {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -4454,7 +4454,7 @@ impl ToJson for Delete {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -4713,7 +4713,7 @@ impl FromJson for Dislike {
 impl ToJson for Dislike {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -4737,7 +4737,7 @@ impl ToJson for Dislike {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -4946,7 +4946,7 @@ impl FromJson for Document {
 impl ToJson for Document {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -4970,7 +4970,7 @@ impl ToJson for Document {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -5164,7 +5164,7 @@ impl FromJson for Emoji {
 impl ToJson for Emoji {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -5188,7 +5188,7 @@ impl ToJson for Emoji {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -5391,7 +5391,7 @@ impl FromJson for EmojiReact {
 impl ToJson for EmojiReact {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -5415,7 +5415,7 @@ impl ToJson for EmojiReact {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -5705,7 +5705,7 @@ impl FromJson for Event {
 impl ToJson for Event {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -5729,7 +5729,7 @@ impl ToJson for Event {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -5966,7 +5966,7 @@ impl FromJson for FeatureAuthorization {
 impl ToJson for FeatureAuthorization {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -5990,7 +5990,7 @@ impl ToJson for FeatureAuthorization {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -6204,7 +6204,7 @@ impl FromJson for FeatureRequest {
 impl ToJson for FeatureRequest {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -6228,7 +6228,7 @@ impl ToJson for FeatureRequest {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -6467,7 +6467,7 @@ impl FromJson for FeaturedCollection {
 impl ToJson for FeaturedCollection {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -6491,7 +6491,7 @@ impl ToJson for FeaturedCollection {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -6730,7 +6730,7 @@ impl FromJson for FeaturedItem {
 impl ToJson for FeaturedItem {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -6754,7 +6754,7 @@ impl ToJson for FeaturedItem {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -6969,7 +6969,7 @@ impl FromJson for Flag {
 impl ToJson for Flag {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -6993,7 +6993,7 @@ impl ToJson for Flag {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -7205,7 +7205,7 @@ impl FromJson for Follow {
 impl ToJson for Follow {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -7229,7 +7229,7 @@ impl ToJson for Follow {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -7570,7 +7570,7 @@ impl FromJson for Group {
 impl ToJson for Group {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -7594,7 +7594,7 @@ impl ToJson for Group {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -7921,7 +7921,7 @@ impl FromJson for Ignore {
 impl ToJson for Ignore {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -7945,7 +7945,7 @@ impl ToJson for Ignore {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -8151,7 +8151,7 @@ impl FromJson for Image {
 impl ToJson for Image {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -8175,7 +8175,7 @@ impl ToJson for Image {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -8565,7 +8565,7 @@ impl FromJson for IntransitiveActivity {
 impl ToJson for IntransitiveActivity {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -8589,7 +8589,7 @@ impl ToJson for IntransitiveActivity {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -8799,7 +8799,7 @@ impl FromJson for Invite {
 impl ToJson for Invite {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -8823,7 +8823,7 @@ impl ToJson for Invite {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -9033,7 +9033,7 @@ impl FromJson for Join {
 impl ToJson for Join {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -9057,7 +9057,7 @@ impl ToJson for Join {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -9267,7 +9267,7 @@ impl FromJson for Leave {
 impl ToJson for Leave {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -9291,7 +9291,7 @@ impl ToJson for Leave {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -9501,7 +9501,7 @@ impl FromJson for Like {
 impl ToJson for Like {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -9525,7 +9525,7 @@ impl ToJson for Like {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -9723,7 +9723,7 @@ impl FromJson for LikeAuthorization {
 impl ToJson for LikeAuthorization {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -9747,7 +9747,7 @@ impl ToJson for LikeAuthorization {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -9960,7 +9960,7 @@ impl FromJson for LikeRequest {
 impl ToJson for LikeRequest {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -9984,7 +9984,7 @@ impl ToJson for LikeRequest {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -10281,7 +10281,7 @@ impl FromJson for Listen {
 impl ToJson for Listen {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -10305,7 +10305,7 @@ impl ToJson for Listen {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -10658,7 +10658,7 @@ impl FromJson for Move {
 impl ToJson for Move {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -10682,7 +10682,7 @@ impl ToJson for Move {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -10941,7 +10941,7 @@ impl FromJson for Note {
 impl ToJson for Note {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -10965,7 +10965,7 @@ impl ToJson for Note {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -11234,7 +11234,7 @@ impl FromJson for Object {
 impl ToJson for Object {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -11258,7 +11258,7 @@ impl ToJson for Object {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -11463,7 +11463,7 @@ impl FromJson for Offer {
 impl ToJson for Offer {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -11487,7 +11487,7 @@ impl ToJson for Offer {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -11719,7 +11719,7 @@ impl FromJson for OrderedCollection {
 impl ToJson for OrderedCollection {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -11743,7 +11743,7 @@ impl ToJson for OrderedCollection {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -12029,7 +12029,7 @@ impl FromJson for OrderedCollectionPage {
 impl ToJson for OrderedCollectionPage {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -12053,7 +12053,7 @@ impl ToJson for OrderedCollectionPage {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -12431,7 +12431,7 @@ impl FromJson for Organization {
 impl ToJson for Organization {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -12455,7 +12455,7 @@ impl ToJson for Organization {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -12705,7 +12705,7 @@ impl FromJson for Page {
 impl ToJson for Page {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -12729,7 +12729,7 @@ impl ToJson for Page {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -13076,7 +13076,7 @@ impl FromJson for Person {
 impl ToJson for Person {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -13100,7 +13100,7 @@ impl ToJson for Person {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -13357,7 +13357,7 @@ impl FromJson for Place {
 impl ToJson for Place {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -13381,7 +13381,7 @@ impl ToJson for Place {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -13580,7 +13580,7 @@ impl FromJson for Profile {
 impl ToJson for Profile {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -13604,7 +13604,7 @@ impl ToJson for Profile {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -13847,7 +13847,7 @@ impl FromJson for Proposal {
 impl ToJson for Proposal {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -13871,7 +13871,7 @@ impl ToJson for Proposal {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -14109,7 +14109,7 @@ impl FromJson for Question {
 impl ToJson for Question {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -14133,7 +14133,7 @@ impl ToJson for Question {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -14346,7 +14346,7 @@ impl FromJson for QuoteAuthorization {
 impl ToJson for QuoteAuthorization {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -14370,7 +14370,7 @@ impl ToJson for QuoteAuthorization {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -14584,7 +14584,7 @@ impl FromJson for QuoteRequest {
 impl ToJson for QuoteRequest {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -14608,7 +14608,7 @@ impl ToJson for QuoteRequest {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -14817,7 +14817,7 @@ impl FromJson for Read {
 impl ToJson for Read {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -14841,7 +14841,7 @@ impl ToJson for Read {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -15051,7 +15051,7 @@ impl FromJson for Reject {
 impl ToJson for Reject {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -15075,7 +15075,7 @@ impl ToJson for Reject {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -15282,7 +15282,7 @@ impl FromJson for Relationship {
 impl ToJson for Relationship {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -15306,7 +15306,7 @@ impl ToJson for Relationship {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -15513,7 +15513,7 @@ impl FromJson for Remove {
 impl ToJson for Remove {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -15537,7 +15537,7 @@ impl ToJson for Remove {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -15735,7 +15735,7 @@ impl FromJson for ReplyAuthorization {
 impl ToJson for ReplyAuthorization {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -15759,7 +15759,7 @@ impl ToJson for ReplyAuthorization {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -15972,7 +15972,7 @@ impl FromJson for ReplyRequest {
 impl ToJson for ReplyRequest {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -15996,7 +15996,7 @@ impl ToJson for ReplyRequest {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -16331,7 +16331,7 @@ impl FromJson for Service {
 impl ToJson for Service {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -16355,7 +16355,7 @@ impl ToJson for Service {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -16637,7 +16637,7 @@ impl FromJson for TentativeAccept {
 impl ToJson for TentativeAccept {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -16661,7 +16661,7 @@ impl ToJson for TentativeAccept {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -16871,7 +16871,7 @@ impl FromJson for TentativeReject {
 impl ToJson for TentativeReject {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -16895,7 +16895,7 @@ impl ToJson for TentativeReject {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -17096,7 +17096,7 @@ impl FromJson for Tombstone {
 impl ToJson for Tombstone {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -17120,7 +17120,7 @@ impl ToJson for Tombstone {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -17407,7 +17407,7 @@ impl FromJson for Travel {
 impl ToJson for Travel {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -17431,7 +17431,7 @@ impl ToJson for Travel {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -17644,7 +17644,7 @@ impl FromJson for Undo {
 impl ToJson for Undo {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -17668,7 +17668,7 @@ impl ToJson for Undo {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -17879,7 +17879,7 @@ impl FromJson for Update {
 impl ToJson for Update {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -17903,7 +17903,7 @@ impl ToJson for Update {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -18113,7 +18113,7 @@ impl FromJson for Video {
 impl ToJson for Video {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -18137,7 +18137,7 @@ impl ToJson for Video {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);
@@ -18354,7 +18354,7 @@ impl FromJson for View {
 impl ToJson for View {
     fn to_json(&self) -> Value {
         let mut object = json::new_object(Some(Self::TYPE), self.id.as_ref());
-        json::put_many(&mut object, &["attachment"], &self.attachments);
+        json::put_array(&mut object, &["attachment"], &self.attachments);
         json::put_many(&mut object, &["attributedTo"], &self.attributions);
         json::put_many(&mut object, &["audience"], &self.audiences);
         json::put_text(&mut object, "content", &self.content);
@@ -18378,7 +18378,7 @@ impl ToJson for View {
         );
         json::put_one(&mut object, &["startTime"], self.start_time.as_ref());
         json::put_text(&mut object, "summary", &self.summary);
-        json::put_many(&mut object, &["tag"], &self.tags);
+        json::put_array(&mut object, &["tag"], &self.tags);
         json::put_one(&mut object, &["updated"], self.updated.as_ref());
         json::put_many(&mut object, &["url"], &self.urls);
         json::put_many(&mut object, &["to"], &self.tos);

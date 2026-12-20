@@ -531,7 +531,7 @@ pub fn multikey_is_usable(method: &Value, now: Option<i64>) -> bool {
     let expires = method
         .get("expires")
         .and_then(Value::as_str)
-        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text.trim()).ok());
+        .and_then(crate::date_time::parse_date_time);
     match (now, expires) {
         (Some(now), Some(expires)) => expires.timestamp() > now,
         _ => true,
@@ -573,7 +573,18 @@ fn http_date(value: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::host_matches;
+    use super::{host_matches, multikey_is_usable};
+
+    /// An `expires` without seconds is a time, as `xsd:dateTime` allows
+    /// (Fedify #1339), not one that does not read and so is none.
+    #[test]
+    fn a_multikey_expiry_without_seconds_is_read() {
+        // 2026-10-02T00:00:00Z.
+        let now = Some(1_790_899_200);
+        let key = |expires: &str| serde_json::json!({"type": "Multikey", "expires": expires});
+        assert!(!multikey_is_usable(&key("2026-10-01T00:00Z"), now));
+        assert!(multikey_is_usable(&key("2026-10-03T00:00Z"), now));
+    }
 
     #[test]
     fn a_host_is_matched_with_or_without_its_port() {

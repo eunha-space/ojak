@@ -552,6 +552,11 @@ impl Fetcher {
     /// As [`Fetcher::webfinger_at`], and when host-meta does not answer
     /// `200` or names no query.
     pub async fn webfinger(&self, address: &Address) -> Result<Found, FetchError> {
+        self.within(self.ask_webfinger(address)).await
+    }
+
+    /// [`Fetcher::webfinger`], with no deadline of its own.
+    async fn ask_webfinger(&self, address: &Address) -> Result<Found, FetchError> {
         let plain = |mut url: Url| {
             if self.plain_http_webfinger() {
                 // A scheme change between two special schemes always succeeds.
@@ -559,14 +564,14 @@ impl Fetcher {
             }
             url
         };
-        match self.webfinger_at(&plain(address.webfinger_url())).await {
+        match self.query(&plain(address.webfinger_url())).await {
             // `Webfinger#body_from_host_meta`: a host that does not answer at
             // the standard place may say where it does, once.
             Err(FetchError::Status(404)) => {
                 let url = self
                     .host_meta_query(address, plain(address.host_meta_url()))
                     .await?;
-                self.webfinger_at(&url).await
+                self.query(&url).await
             }
             answer => answer,
         }
@@ -577,7 +582,7 @@ impl Fetcher {
     /// that a host-meta `410` is not taken for the handle being gone.
     async fn host_meta_query(&self, address: &Address, url: Url) -> Result<Url, FetchError> {
         let acct = address.acct();
-        let response = self.get(&url, XRD_ACCEPT, None).await?;
+        let response = self.follow(&url, XRD_ACCEPT, None).await?;
         if response.status != 200 {
             return Err(FetchError::Invalid(format!(
                 "Request for {acct} returned HTTP {}",
@@ -628,7 +633,12 @@ impl Fetcher {
     /// When the request fails or is refused, the answer is not a `200`, as
     /// Mastodon requires, or it is not a JSON object.
     pub async fn webfinger_at(&self, url: &Url) -> Result<Found, FetchError> {
-        let response = self.get(url, JRD_ACCEPT, None).await?;
+        self.within(self.query(url)).await
+    }
+
+    /// [`Fetcher::webfinger_at`], with no deadline of its own.
+    async fn query(&self, url: &Url) -> Result<Found, FetchError> {
+        let response = self.follow(url, JRD_ACCEPT, None).await?;
         if response.status != 200 {
             return Err(FetchError::Status(response.status));
         }

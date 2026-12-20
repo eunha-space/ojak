@@ -12,6 +12,12 @@
 //! An application running against a peer on its own network, in development
 //! or tests, allows that network explicitly with
 //! [`ClientConfig::allow_private`].
+//!
+//! The client ignores the `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`
+//! environment variables: a proxy resolves the names it is given itself, so
+//! one picked up from the environment would take every name past the check
+//! on its addresses. An application that has to send through a proxy names
+//! it with [`ClientConfig::proxy`], knowing what that gives up.
 
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use http::{Method, StatusCode};
@@ -49,6 +55,17 @@ pub struct ClientConfig {
     /// sockets and 370 MiB. Mastodon closes a connection after 30 seconds
     /// idle and keeps 512 at most.
     pub pool_max_idle_per_host: usize,
+    /// A proxy every request goes through, such as `http://10.0.0.5:3128`:
+    /// none unless given, and never one from the environment.
+    ///
+    /// A proxy resolves the names it is asked for itself, so the check on
+    /// the addresses a name resolves to is not made for a request sent
+    /// through one: only a literal address in a URL, and each redirect's
+    /// URL, are still checked. Refusing private addresses is then the
+    /// proxy's to do. The proxy's own address is checked as any other, so
+    /// one on a private network is allowed with
+    /// [`ClientConfig::allow_private`] or named by its literal address.
+    pub proxy: Option<Url>,
 }
 
 impl Default for ClientConfig {
@@ -62,6 +79,7 @@ impl Default for ClientConfig {
             max_redirects: 3,
             pool_idle_timeout: Duration::from_secs(10),
             pool_max_idle_per_host: 2,
+            proxy: None,
         }
     }
 }
@@ -70,7 +88,8 @@ impl Default for ClientConfig {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum RequestError {
-    /// The URL is not an `http` or `https` URL with a host.
+    /// The URL is not an `http` or `https` URL with a host, or it carries
+    /// a username or a password, which are left out of what this carries.
     InvalidUrl(String),
     /// The URL's host is, or resolves only to, an address the client
     /// refuses.
@@ -167,14 +186,26 @@ impl Client {
         let resolver = Arc::new(GuardedResolver {
             allow: config.allow_private.clone(),
         });
+        let proxy = config
+            .proxy
+            .as_ref()
+            .map(|url| reqwest::Proxy::all(url.as_str()))
+            .transpose()
+            .map_err(|error| RequestError::Network(NetworkError(error)))?;
         let builder = || {
-            reqwest::Client::builder()
+            let builder = reqwest::Client::builder()
                 .user_agent(config.user_agent.clone())
                 .connect_timeout(config.connect_timeout)
                 .timeout(config.timeout)
                 .pool_idle_timeout(config.pool_idle_timeout)
                 .pool_max_idle_per_host(config.pool_max_idle_per_host)
-                .dns_resolver(resolver.clone())
+                .dns_resolver(resolver.clone());
+            // Never a proxy from the environment: it would resolve names
+            // past the guarded resolver.
+            match &proxy {
+                Some(proxy) => builder.proxy(proxy.clone()),
+                None => builder.no_proxy(),
+            }
         };
         let redirect_config = config.clone();
         let get = builder()
@@ -185,6 +216,11 @@ impl Client {
                 match validate_url(attempt.url(), &redirect_config.allow_private) {
                     Ok(()) => attempt.follow(),
                     Err(RequestError::Refused(why)) => attempt.error(Refused(why)),
+                    // Being sent somewhere Ojak will not go is a refusal: no
+                    // retry would be redirected anywhere else.
+                    Err(RequestError::InvalidUrl(url)) => {
+                        attempt.error(Refused(format!("redirect to {url}")))
+                    }
                     Err(error) => attempt.error(error.to_string()),
                 }
             }))
@@ -472,11 +508,22 @@ impl std::error::Error for Refused {}
 /// # Errors
 ///
 /// [`RequestError::InvalidUrl`] when the URL is not `http` or `https` with a
-/// host, and [`RequestError::Refused`] when its host is an address neither
-/// public nor in `allow`.
+/// host, or carries a username or a password, and [`RequestError::Refused`]
+/// when its host is an address neither public nor in `allow`.
 pub fn validate_url(url: &Url, allow: &[IpNet]) -> Result<(), RequestError> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(RequestError::InvalidUrl(url.to_string()));
+    }
+    // Credentials in a URL another server named would be sent to it as
+    // Basic authentication, and kept in every log line the URL is written
+    // to; Fedify refuses them too. The error leaves them out.
+    if !url.username().is_empty() || url.password().is_some() {
+        let mut redacted = url.clone();
+        let _ = redacted.set_username("");
+        let _ = redacted.set_password(None);
+        return Err(RequestError::InvalidUrl(format!(
+            "{redacted} (with credentials)"
+        )));
     }
     match url.host() {
         None => Err(RequestError::InvalidUrl(url.to_string())),
@@ -682,6 +729,23 @@ mod tests {
             Err(RequestError::InvalidUrl(_))
         ));
         assert!(validate_url(&Url::parse("https://example.com/").expect("url"), &allow).is_ok());
+    }
+
+    #[test]
+    fn a_url_carrying_credentials_is_invalid() {
+        let allow = [];
+        for url in [
+            "https://user:secret@example.com/inbox",
+            "https://user@example.com/inbox",
+            "https://:secret@example.com/inbox",
+        ] {
+            let url = Url::parse(url).expect("url");
+            let Err(RequestError::InvalidUrl(shown)) = validate_url(&url, &allow) else {
+                panic!("{url} is accepted");
+            };
+            assert!(!shown.contains("secret"), "{shown} keeps the password");
+            assert!(!shown.contains("user"), "{shown} keeps the username");
+        }
     }
 
     #[test]

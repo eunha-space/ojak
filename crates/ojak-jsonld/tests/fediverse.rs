@@ -42,6 +42,7 @@ fn bundled_contexts_all_parse() {
         "https://purl.archive.org/socialweb/webfinger",
         "https://join-lemmy.org/context.json",
         "http://joinmastodon.org/ns",
+        "https://w3id.org/fep/6757",
     ] {
         assert!(
             registry.known_iris().iter().any(|known| known == iri),
@@ -442,6 +443,33 @@ fn litepub_and_lemmy_documents_resolve_from_the_bundle() {
             "https://join-lemmy.org/ns#postingRestrictedToMods"
         )["@value"],
         json!(false)
+    );
+}
+
+/// FEP-6757's license terms resolve without the network, as Fedify preloads
+/// them (its #1211), so a post that names a license is read whole.
+#[test]
+fn fep_6757_license_terms_resolve_from_the_bundle() {
+    let document = json!({
+        "@context": [
+            "https://www.w3.org/ns/activitystreams",
+            "https://w3id.org/fep/6757"
+        ],
+        "id": "https://fedify.example/notes/1",
+        "type": "Note",
+        "license": "https://creativecommons.org/licenses/by/4.0/",
+        "preferredLicense": "https://creativecommons.org/licenses/by-sa/4.0/"
+    });
+    let expanded = expand(&registry(), &document).expect("expand");
+    assert!(expanded.unresolved_contexts().is_empty());
+    let note = node(expanded.document());
+    assert_eq!(
+        first(note, "http://purl.org/dc/terms/license")["@id"],
+        json!("https://creativecommons.org/licenses/by/4.0/")
+    );
+    assert_eq!(
+        first(note, "https://w3id.org/fep/6757#preferredLicense")["@id"],
+        json!("https://creativecommons.org/licenses/by-sa/4.0/")
     );
 }
 

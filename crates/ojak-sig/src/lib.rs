@@ -16,6 +16,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use core::fmt;
 
+pub mod date_time;
 pub mod did;
 pub mod digest;
 pub mod integrity;

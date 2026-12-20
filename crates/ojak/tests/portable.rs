@@ -166,6 +166,59 @@ async fn a_portable_object_is_taken_from_the_first_gateway_whose_copy_is_proven(
     assert!(fetcher.portable(&uri, &[&first], None).await.is_err());
 }
 
+/// A context added after the one an `eddsa-jcs-2022` proof restates is not
+/// signed, and what a gateway serves is handed on as the proof covers it:
+/// without the added context, which here would read `inbox` as an
+/// attacker's `outbox`, and with its proof, so that it can be served again
+/// (Fedify's GHSA-62r7-6m37-38m4).
+#[tokio::test]
+async fn a_portable_object_is_handed_on_as_its_proof_covers_it() {
+    let alice = Ed25519Signer::generate();
+    let gateway = Gateway::default();
+    let origin = serve(gateway.clone()).await;
+    let signed = alice.prove(&actor(&alice, &[&origin])).await.unwrap();
+    let mut extended = signed.clone();
+    extended["@context"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"inbox": "as:outbox", "injected": "https://attacker.example/ns#x"}));
+    extended["injected"] = json!(true);
+    let path = format!("{}/actor", alice.did());
+    gateway
+        .documents
+        .lock()
+        .unwrap()
+        .insert(path.clone(), extended.clone());
+
+    let fetcher = Fetcher::new(client(), Scheme::DraftCavage);
+    let uri = ApUri::parse(&format!("ap://{}/actor", alice.did())).unwrap();
+    // The added term is not signed, so the proof does not hold: refused.
+    assert!(fetcher.portable(&uri, &[&origin], None).await.is_err());
+
+    // Only the context added: what comes back is what alice signed.
+    extended.as_object_mut().unwrap().remove("injected");
+    gateway
+        .documents
+        .lock()
+        .unwrap()
+        .insert(path, extended.clone());
+    let document = fetcher.portable(&uri, &[&origin], None).await.unwrap();
+    assert_eq!(document.json["@context"], signed["@context"]);
+    assert_eq!(document.json, signed);
+    let compatible = Url::parse(&uri.at_gateway(&origin)).unwrap();
+    assert_eq!(
+        fetcher.lookup(&compatible, None).await.unwrap().json,
+        signed
+    );
+    ojak::portable::verify(&document.json, None).await.unwrap();
+
+    // `verified` gives what the proof covers, and its proofs back on it.
+    let verified = ojak::portable::verified(&extended, None).await.unwrap();
+    assert_eq!(verified.covered["@context"], signed["@context"]);
+    assert!(verified.covered.get("proof").is_none());
+    assert_eq!(verified.with_proofs_of(&extended), signed);
+}
+
 /// What the listeners saw.
 #[derive(Default)]
 struct Store {
@@ -337,6 +390,36 @@ async fn a_portable_actor_is_vouched_for_by_its_key_alone() {
     let elsewhere = format!("/.well-known/apgateway/{}/actor/inbox", bob.did());
     let proven = bob.prove(&follow(&bob, &alice, 6)).await.unwrap();
     assert_eq!(post(&federation, &store, &elsewhere, &proven).await, 404);
+}
+
+/// A portable activity is read as its proof covers it: a context added
+/// after the one the proof restates, which here would read `object` as the
+/// activity's actor, does not reach the listener, as it does not for a
+/// server's actor's activity taken on its proof.
+#[tokio::test]
+async fn a_portable_activity_is_read_as_its_proof_covers_it() {
+    let alice = Ed25519Signer::generate();
+    let bob = Ed25519Signer::generate();
+    let federation = federation(&alice);
+    let store = App::default();
+    let alice_inbox = format!("/.well-known/apgateway/{}/actor/inbox", alice.did());
+
+    let original = follow(&bob, &alice, 30);
+    let mut proven = bob.prove(&original).await.unwrap();
+    proven["@context"].as_array_mut().unwrap().push(json!({
+        "object": {"@id": "https://www.w3.org/ns/activitystreams#actor", "@type": "@id"}
+    }));
+    assert_eq!(post(&federation, &store, &alice_inbox, &proven).await, 202);
+    let activities = store.activities.lock().unwrap().clone();
+    assert_eq!(activities.len(), 1);
+    assert_eq!(activities[0]["@context"], original["@context"]);
+    assert_eq!(activities[0]["object"], original["object"]);
+    assert!(activities[0].get("proof").is_none());
+    // What is forwarded to alice's other gateway is what arrived, its proof
+    // intact.
+    let forwarded = store.forwarded.lock().unwrap().clone();
+    assert_eq!(forwarded.len(), 1);
+    assert_eq!(forwarded[0].activity, proven);
 }
 
 #[tokio::test]

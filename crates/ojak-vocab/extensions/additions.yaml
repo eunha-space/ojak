@@ -9,6 +9,15 @@
 # A term added here also needs a term in Ojak's context
 # (crates/ojak-jsonld/contexts/ojak.jsonld) to be read by that name.
 
+# Properties written as an array even when they hold one value. JSON-LD
+# reads one value and an array of one alike, but peers that read documents
+# as plain JSON do not: Mastodon before 5.0 ignores an actor's profile
+# fields unless `attachment` is an array (Fedify #1421, Mastodon #41659),
+# and Mastodon and its kin always write `tag` as one.
+arrays:
+- "https://www.w3.org/ns/activitystreams#attachment"
+- "https://www.w3.org/ns/activitystreams#tag"
+
 additions:
 
 # Mastodon's media attributes, on every image, video and audio attachment.
