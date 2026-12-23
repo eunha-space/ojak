@@ -22,6 +22,7 @@ mod post;
 pub use keys::CachingSenderKeys;
 pub use post::{DeliveryError, deliver, deliver_with_headers, permanent_status};
 
+use crate::Error;
 use crate::client::Client;
 use crate::portable::ApUri;
 use crate::queue::{Job, Queue, QueueError, RetryPolicy};
@@ -62,7 +63,7 @@ fn has_blind_recipients(value: &Value) -> bool {
 ///
 /// If redaction would modify a document carrying a proof or Linked Data
 /// signature. Resolve delivery destinations before calling this function.
-pub fn redact_blind_recipients(activity: &mut Value) -> Result<(), QueueError> {
+pub fn redact_blind_recipients(activity: &mut Value) -> Result<(), BlindRecipientsSigned> {
     fn redact(value: &mut Value) {
         match value {
             Value::Object(map) => {
@@ -84,7 +85,7 @@ pub fn redact_blind_recipients(activity: &mut Value) -> Result<(), QueueError> {
         }
     }
 
-    fn check(value: &Value) -> Result<(), QueueError> {
+    fn check(value: &Value) -> Result<(), BlindRecipientsSigned> {
         match value {
             Value::Object(map) => {
                 if [
@@ -97,9 +98,7 @@ pub fn redact_blind_recipients(activity: &mut Value) -> Result<(), QueueError> {
                 .any(|name| map.contains_key(*name))
                     && has_blind_recipients(value)
                 {
-                    return Err(QueueError::new(
-                        "remove blind recipients before signing the activity",
-                    ));
+                    return Err(BlindRecipientsSigned);
                 }
                 map.iter()
                     .filter(|(key, _)| *key != "@context")
@@ -117,7 +116,7 @@ pub fn redact_blind_recipients(activity: &mut Value) -> Result<(), QueueError> {
 
 pub(crate) fn delivery_activity(
     activity: &Value,
-) -> Result<std::borrow::Cow<'_, Value>, QueueError> {
+) -> Result<std::borrow::Cow<'_, Value>, BlindRecipientsSigned> {
     if !has_blind_recipients(activity) {
         return Ok(std::borrow::Cow::Borrowed(activity));
     }
@@ -126,13 +125,64 @@ pub(crate) fn delivery_activity(
     Ok(std::borrow::Cow::Owned(activity))
 }
 
+/// An activity names blind recipients (`bto`, `bcc`) and carries a proof or
+/// signature over them: they cannot be taken out of it without breaking the
+/// signature, nor sent as they are. Remove them before signing it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BlindRecipientsSigned;
+
+impl std::fmt::Display for BlindRecipientsSigned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("remove blind recipients before signing the activity")
+    }
+}
+
+impl std::error::Error for BlindRecipientsSigned {}
+
+/// Why an activity could not be queued.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum SendError {
+    /// The backend could not queue it.
+    Queue(QueueError),
+    /// It names blind recipients that cannot be taken out of it.
+    BlindRecipients(BlindRecipientsSigned),
+}
+
+impl std::fmt::Display for SendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Queue(error) => error.fmt(f),
+            Self::BlindRecipients(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for SendError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Queue(error) => Some(error),
+            Self::BlindRecipients(error) => Some(error),
+        }
+    }
+}
+
+impl From<QueueError> for SendError {
+    fn from(error: QueueError) -> Self {
+        Self::Queue(error)
+    }
+}
+
+impl From<BlindRecipientsSigned> for SendError {
+    fn from(error: BlindRecipientsSigned) -> Self {
+        Self::BlindRecipients(error)
+    }
+}
+
 /// Where a sender's signing key comes from: the application.
 pub trait SenderKeys: Send + Sync + 'static {
     /// The key `sender` signs with, or `None` when there is no such sender.
-    fn key(
-        &self,
-        sender: &str,
-    ) -> impl Future<Output = Result<Option<SenderKey>, QueueError>> + Send;
+    fn key(&self, sender: &str) -> impl Future<Output = Result<Option<SenderKey>, Error>> + Send;
 
     /// Whether `sender` is gone for good, so that a status
     /// [`DelivererConfig::permanent_if_sender_gone`] names will not change:
@@ -148,10 +198,7 @@ pub trait SenderKeys: Send + Sync + 'static {
 
 /// One key, for an application with one sender: it signs whatever is sent.
 impl SenderKeys for SenderKey {
-    fn key(
-        &self,
-        _sender: &str,
-    ) -> impl Future<Output = Result<Option<SenderKey>, QueueError>> + Send {
+    fn key(&self, _sender: &str) -> impl Future<Output = Result<Option<SenderKey>, Error>> + Send {
         std::future::ready(Ok(Some(self.clone())))
     }
 }
@@ -160,20 +207,14 @@ impl SenderKeys for SenderKey {
 impl<S: std::hash::BuildHasher + Send + Sync + 'static> SenderKeys
     for HashMap<String, SenderKey, S>
 {
-    fn key(
-        &self,
-        sender: &str,
-    ) -> impl Future<Output = Result<Option<SenderKey>, QueueError>> + Send {
+    fn key(&self, sender: &str) -> impl Future<Output = Result<Option<SenderKey>, Error>> + Send {
         std::future::ready(Ok(self.get(sender).cloned()))
     }
 }
 
 /// A key for each sender, by the name it is sent as.
 impl SenderKeys for std::collections::BTreeMap<String, SenderKey> {
-    fn key(
-        &self,
-        sender: &str,
-    ) -> impl Future<Output = Result<Option<SenderKey>, QueueError>> + Send {
+    fn key(&self, sender: &str) -> impl Future<Output = Result<Option<SenderKey>, Error>> + Send {
         std::future::ready(Ok(self.get(sender).cloned()))
     }
 }
@@ -374,6 +415,12 @@ struct Breaker {
 pub struct MemoryBreakers {
     breakers: Mutex<HashMap<String, Breaker>>,
     probes: std::sync::atomic::AtomicU64,
+}
+
+impl std::fmt::Debug for MemoryBreakers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryBreakers").finish_non_exhaustive()
+    }
 }
 
 impl MemoryBreakers {
@@ -878,6 +925,7 @@ impl Delivery {
 const HOSTS_SWEPT_AT: usize = 4_096;
 
 type FailureHandler = Arc<dyn Fn(&DeliveryFailure) + Send + Sync>;
+type ErrorHandler = Arc<dyn Fn(&Error) + Send + Sync>;
 type AttemptHandler = Arc<dyn Fn(&DeliveryAttempt) + Send + Sync>;
 type SkipPredicate = Arc<dyn Fn(&Url, &Value) -> bool + Send + Sync>;
 type SynchronizationFn = Arc<
@@ -901,12 +949,21 @@ pub struct Deliverer<Q, K> {
     /// Each destination's failures in a row, while it has any.
     breakers: Arc<dyn BreakerStore>,
     on_failure: Option<FailureHandler>,
+    on_error: Option<ErrorHandler>,
     on_attempt: Option<AttemptHandler>,
     #[cfg(feature = "metrics")]
     metric_labels: Option<Vec<metrics::Label>>,
     on_settled: Option<SettledHandler>,
     skip_if: Option<SkipPredicate>,
     synchronization: Option<SynchronizationFn>,
+}
+
+impl<Q, K> std::fmt::Debug for Deliverer<Q, K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Deliverer")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
@@ -924,6 +981,7 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
             hosts: Mutex::new(HashMap::new()),
             breakers: Arc::new(MemoryBreakers::default()),
             on_failure: None,
+            on_error: None,
             on_attempt: None,
             #[cfg(feature = "metrics")]
             metric_labels: None,
@@ -1039,6 +1097,26 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
         self
     }
 
+    /// Call `handler` for every failure of the queue, which
+    /// [`run`](Self::run) otherwise only waits out: a database that is away,
+    /// or a table that is not there, sends nothing and says so nowhere else.
+    #[must_use]
+    pub fn on_error(mut self, handler: impl Fn(&Error) + Send + Sync + 'static) -> Self {
+        self.on_error = Some(Arc::new(handler));
+        self
+    }
+
+    fn queue_failed(&self, error: QueueError) {
+        if let Some(handler) = &self.on_error {
+            handler(&Error::new(error));
+        }
+    }
+
+    /// What the queue answered, once a failure is reported.
+    fn queued<T>(&self, answer: Result<T, QueueError>) -> Option<T> {
+        answer.map_err(|error| self.queue_failed(error)).ok()
+    }
+
     /// The queue backend deliveries wait in.
     pub fn queue(&self) -> &Q {
         &self.queue
@@ -1056,13 +1134,14 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
     ///
     /// # Errors
     ///
-    /// When the backend cannot queue them.
+    /// When the backend cannot queue them, or `activity` names blind
+    /// recipients under a signature.
     pub async fn send(
         &self,
         sender: &str,
         activity: &Value,
         inboxes: impl IntoIterator<Item = Url>,
-    ) -> Result<(), QueueError> {
+    ) -> Result<(), SendError> {
         self.send_batch(sender, activity, inboxes, &Batch::default())
             .await
     }
@@ -1072,14 +1151,15 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
     ///
     /// # Errors
     ///
-    /// When the backend cannot queue them.
+    /// When the backend cannot queue them, or `activity` names blind
+    /// recipients under a signature.
     pub async fn send_batch(
         &self,
         sender: &str,
         activity: &Value,
         inboxes: impl IntoIterator<Item = Url>,
         batch: &Batch,
-    ) -> Result<(), QueueError> {
+    ) -> Result<(), SendError> {
         let inboxes: BTreeSet<Url> = inboxes.into_iter().collect();
         if inboxes.is_empty() {
             return Ok(());
@@ -1115,13 +1195,14 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
     ///
     /// # Errors
     ///
-    /// When the backend cannot queue them.
+    /// When the backend cannot queue them, or `activity` names blind
+    /// recipients under a signature.
     pub async fn send_portable(
         &self,
         sender: &str,
         activity: &Value,
         inboxes: impl IntoIterator<Item = PortableInbox>,
-    ) -> Result<(), QueueError> {
+    ) -> Result<(), SendError> {
         let activity = delivery_activity(activity)?;
         let mut seen = BTreeSet::new();
         let mut jobs = Vec::new();
@@ -1163,7 +1244,8 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
 
     /// Send what is queued, forever.
     ///
-    /// A backend error is waited out and retried, never returned: the loop is
+    /// A backend error is reported to [`on_error`](Self::on_error), waited
+    /// out and retried, never returned: the loop is
     /// what keeps federation going, and a database that is briefly away should
     /// not stop it.
     pub async fn run(&self) {
@@ -1237,13 +1319,17 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
                                 in_flight.push(self.process(job, claimed));
                             }
                         }
-                        Err(_) if in_flight.is_empty() => {
+                        Err(error) if in_flight.is_empty() => {
+                            self.queue_failed(error);
                             tokio::select! {
                                 () = &mut stop, if !stopping => return,
                                 () = tokio::time::sleep(Duration::from_secs(5)) => {}
                             }
                         }
-                        Err(_) => dry = true,
+                        Err(error) => {
+                            self.queue_failed(error);
+                            dry = true;
+                        }
                     }
                 }
                 // A delivery that finishes may leave room for a retry that has
@@ -1310,7 +1396,9 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
     }
 
     async fn idle(&self) {
-        let mut due = self.queue.next_due(&self.config.queue).await.ok().flatten();
+        let mut due = self
+            .queued(self.queue.next_due(&self.config.queue).await)
+            .flatten();
         let lanes = self
             .config
             .priority
@@ -1318,7 +1406,7 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
             .map(|priority| priority.queue.as_str())
             .chain(self.config.low_priority.as_deref());
         for lane in lanes {
-            let next = self.queue.next_due(lane).await.ok().flatten();
+            let next = self.queued(self.queue.next_due(lane).await).flatten();
             due = match (due, next) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
@@ -1335,13 +1423,13 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
     /// [budget](DelivererConfig::job_budget) its lease leaves.
     async fn process(&self, job: Job, claimed: Instant) {
         let Some(delivery) = Delivery::from_payload(&job.payload) else {
-            let _ = self.queue.fail(&job.id, "not a delivery").await;
+            self.queued(self.queue.fail(&job.id, "not a delivery").await);
             return;
         };
         // Past its batch's deadline, it is given up on unsent: the batch is
         // to have finished by now.
         if delivery.expired(std::time::SystemTime::now()) {
-            let _ = self
+            let given_up = self
                 .give_up(
                     &job,
                     &delivery,
@@ -1350,6 +1438,7 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
                     true,
                 )
                 .await;
+            self.queued(given_up);
             return;
         }
         if self
@@ -1358,7 +1447,7 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
             .is_some_and(|skip| skip(&delivery.inbox, &delivery.activity))
         {
             self.settle(&delivery, SettledOutcome::Skipped).await;
-            let _ = self.queue.complete(&job.id).await;
+            self.queued(self.queue.complete(&job.id).await);
             return;
         }
         let budget_ends = claimed + self.config.job_budget();
@@ -1403,7 +1492,7 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
         }
         // A backend error here leaves the job claimed; its lease lapses and it
         // is tried again, which is the safe way to be wrong.
-        let _ = match outcome {
+        let recorded = match outcome {
             Ok(()) => {
                 self.settle(&delivery, SettledOutcome::Delivered).await;
                 self.queue.complete(&job.id).await
@@ -1418,6 +1507,7 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
                     .await
             }
         };
+        self.queued(recorded);
     }
 
     async fn settle(&self, delivery: &Delivery, outcome: SettledOutcome) {
@@ -1456,24 +1546,22 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
         budget_ends: Instant,
         prioritized: bool,
     ) -> Result<(), DeliveryError> {
-        let activity = delivery_activity(&delivery.activity)
-            .map_err(|error| DeliveryError::Signing(error.to_string()))?;
+        let activity =
+            delivery_activity(&delivery.activity).map_err(DeliveryError::BlindRecipients)?;
         let key = match self.keys.key(&delivery.sender).await {
             Ok(Some(key)) => key,
             Ok(None) => {
-                return Err(DeliveryError::Signing(format!(
-                    "no key for sender {}",
-                    delivery.sender
-                )));
+                return Err(DeliveryError::NoKey {
+                    sender: delivery.sender.clone(),
+                });
             }
             // The key store is the application's database; it being away
             // for a moment does not make the delivery wrong.
             Err(error) => {
-                return Err(DeliveryError::Unavailable(format!("key lookup: {error}")));
+                return Err(DeliveryError::Unavailable(error));
             }
         };
-        let body = serde_json::to_vec(activity.as_ref())
-            .map_err(|error| DeliveryError::Signing(error.to_string()))?;
+        let body = activity.to_string().into_bytes();
         // Each gateway in turn: the first that accepts completes the
         // delivery, and one that fails is passed over rather than retried.
         let mut extra = Vec::new();
@@ -1510,7 +1598,7 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
                 Err(error) => last = Some(error),
             }
         }
-        Err(last.unwrap_or_else(|| DeliveryError::Signing("nowhere to deliver".into())))
+        Err(last.unwrap_or_else(|| DeliveryError::NoTarget))
     }
 
     async fn attempt_at(

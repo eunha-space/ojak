@@ -18,6 +18,7 @@
 use crate::Error;
 use crate::signature::PrivateKey;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use core::fmt;
 use sha2::{Digest as _, Sha256};
 
 /// Headers produced by [`sign_request`], to attach to the outgoing request.
@@ -101,7 +102,20 @@ impl SigningKey<'_> {
     }
 }
 
+/// Which kind of key it is, never the key.
+impl fmt::Debug for SigningKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::RsaPem(_) => "RsaPem",
+            Self::Rsa(_) => "Rsa",
+            Self::Key(_) => "Key",
+            Self::Ed25519(_) => "Ed25519",
+        })
+    }
+}
+
 /// The public key a signature is checked against.
+#[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub enum VerifyingKey<'a> {
     /// PEM-encoded RSA public key.

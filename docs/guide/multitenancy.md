@@ -144,14 +144,14 @@ flowchart TB
     tenant's `on_failure`, where it marks a domain unavailable in the
     tenant's own records.
 
- -  *The fetcher.*  `.fetcher_for(|data| …)` picks the fetcher a request's
-    signed-fetch checks use, so each tenant fetches with its own client
-    settings and keeps its own record of which signature scheme each host
-    accepts.
+ -  *The fetcher.*  `SignedFetch::fetcher_for(|data| …)` picks the fetcher a
+    request's signed-fetch checks use, so each tenant fetches with its own
+    client settings and keeps its own record of which signature scheme each
+    host accepts.
 
- -  *The key-value store, if you like.*  `.kv_for(|data| …)` picks the store
-    a request's cached keys and seen activities go to, so each tenant can
-    keep them in its own namespace of a shared Redis (*ojak-redis*), under
+ -  *The key-value store, if you like.*  `SignedFetch::kv_for(|data| …)` picks
+    the store a request's cached keys and seen activities go to, so each tenant
+    can keep them in its own namespace of a shared Redis (*ojak-redis*), under
     credentials that reach only that namespace.  Without it, the one store
     given to `.signed_fetch` serves every tenant, as below.
 

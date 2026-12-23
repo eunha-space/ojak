@@ -42,7 +42,7 @@ use crate::federation::NodeInfo;
 use crate::limits::{LimitExceeded, PayloadLimits};
 use crate::origin::Origin;
 use crate::portable::{self, DidResolver};
-use crate::portable::{ApUri, Hashlink, Media};
+use crate::portable::{ApUri, Hashlink, Media, PortableError};
 use crate::sig::{Scheme, SenderKey};
 use crate::sig::{rfc9421, signature};
 use http::header::{HeaderMap, HeaderValue};
@@ -76,16 +76,27 @@ pub enum FetchError {
     /// The request was not answered, or was refused before it was sent.
     Request(RequestError),
     /// The request could not be signed.
-    Signing(String),
-    /// A redirect could not be followed: too many, no `Location`, or from
-    /// `https` to `http`.
-    Redirect(String),
+    Signing(crate::sig::Error),
+    /// A header it is to be sent with cannot be one.
+    InvalidHeader {
+        /// The header's name.
+        name: String,
+        /// Why it cannot be sent.
+        error: http::Error,
+    },
+    /// A redirect could not be followed.
+    Redirect(RedirectError),
     /// The server answered with a status other than success.
     Status(u16),
     /// The response is not ActivityPub; the content type it had.
     NotActivityPub(String),
-    /// The response is not a JSON object.
+    /// The response is not JSON.
+    Json(serde_json::Error),
+    /// The response is JSON, or a host-meta document, but not what it has to
+    /// be; how it is not.
     Invalid(String),
+    /// The owner given for a portable collection is not authentic.
+    Owner(PortableError),
     /// The document has no `id`.
     NoId,
     /// The document's `id` is not on the origin it was served from, and
@@ -110,7 +121,7 @@ pub enum FetchError {
     Read(ReadError),
     /// No gateway served a portable object whose proof holds; why, for each
     /// gateway tried.
-    Portable(Vec<(String, String)>),
+    Portable(Vec<GatewayError>),
     /// The document has an object over one of the fetcher's
     /// [`PayloadLimits`]: refused, as an inbox refuses it.
     Oversized(LimitExceeded),
@@ -129,6 +140,183 @@ impl FetchError {
             _ => None,
         }
     }
+
+    /// Whether trying again later cannot help.
+    ///
+    /// A 4xx says that what was asked for is not there, except 401 and 403,
+    /// which a server also answers while it cannot fetch the key a request
+    /// is signed with, and 408 and 429, which say it came at a bad time. A
+    /// refused address stays refused, and a document that is not what was
+    /// asked for is taken to stay so. Anything else — 5xx, a timeout, a
+    /// broken connection — may pass, and so may a portable object that one
+    /// of its gateways may yet serve.
+    ///
+    /// [`crate::Error`] takes it over, so that a listener returning a
+    /// `FetchError` with `?` is not run again for a post that is gone.
+    #[must_use]
+    pub fn is_permanent(&self) -> bool {
+        match self {
+            Self::Status(status) => {
+                (400..500).contains(status) && !matches!(status, 401 | 403 | 408 | 429)
+            }
+            Self::Request(error) => match error {
+                RequestError::InvalidUrl(_) | RequestError::Refused(_) | RequestError::TooLarge => {
+                    true
+                }
+                RequestError::Network(_) => false,
+            },
+            Self::Portable(tried) => tried.iter().all(GatewayError::is_permanent),
+            Self::Owner(error) => error.is_permanent(),
+            Self::Timeout(_) => false,
+            Self::Signing(_)
+            | Self::InvalidHeader { .. }
+            | Self::Redirect(_)
+            | Self::NotActivityPub(_)
+            | Self::Json(_)
+            | Self::Invalid(_)
+            | Self::NoId
+            | Self::CrossOrigin { .. }
+            | Self::ForeignAuthor { .. }
+            | Self::Read(_)
+            | Self::Oversized(_) => true,
+        }
+    }
+}
+
+/// Why a redirect was not followed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum RedirectError {
+    /// There were more than the client's
+    /// [`max_redirects`](crate::client::ClientConfig::max_redirects).
+    TooMany,
+    /// The response named no `Location`.
+    NoLocation,
+    /// The `Location` is not a URL.
+    InvalidLocation {
+        /// What it was.
+        location: String,
+        /// Why it is not one.
+        error: url::ParseError,
+    },
+    /// It led from `https` to something else.
+    Insecure {
+        /// The URL that redirected.
+        from: String,
+        /// Where it led.
+        to: String,
+    },
+}
+
+impl fmt::Display for RedirectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooMany => f.write_str("too many redirects"),
+            Self::NoLocation => f.write_str("no Location"),
+            Self::InvalidLocation { location, error } => write!(f, "{location:?}: {error}"),
+            Self::Insecure { from, to } => write!(f, "{from} to {to}"),
+        }
+    }
+}
+
+impl std::error::Error for RedirectError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidLocation { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Why one gateway, or one place media was looked for, was passed over:
+/// [`FetchError::Portable`] has one for each.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct GatewayError {
+    /// The gateway, or the URL media was looked for at.
+    pub gateway: String,
+    /// Why it was passed over.
+    pub reason: GatewayFailure,
+}
+
+impl GatewayError {
+    fn new(gateway: impl Into<String>, reason: impl Into<GatewayFailure>) -> Self {
+        Self {
+            gateway: gateway.into(),
+            reason: reason.into(),
+        }
+    }
+
+    fn is_permanent(&self) -> bool {
+        match &self.reason {
+            GatewayFailure::NotAGateway | GatewayFailure::Mismatch(_) => true,
+            GatewayFailure::TooMany => false,
+            GatewayFailure::Fetch(error) => error.is_permanent(),
+            GatewayFailure::Proof(error) => error.is_permanent(),
+        }
+    }
+}
+
+impl fmt::Display for GatewayError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.gateway, self.reason)
+    }
+}
+
+impl std::error::Error for GatewayError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.reason)
+    }
+}
+
+/// What was wrong with a gateway, or with what it served.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum GatewayFailure {
+    /// It is not an `http` or `https` origin.
+    NotAGateway,
+    /// It was not asked: [`portable::MAX_GATEWAYS`] had been.
+    TooMany,
+    /// It could not be asked, or did not serve the document.
+    Fetch(Box<FetchError>),
+    /// The proof of what it served does not hold.
+    Proof(PortableError),
+    /// What it served is not what was asked for; how it is not.
+    Mismatch(String),
+}
+
+impl fmt::Display for GatewayFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAGateway => f.write_str("not a gateway"),
+            Self::TooMany => f.write_str("not asked: too many gateways"),
+            Self::Fetch(error) => error.fmt(f),
+            Self::Proof(error) => error.fmt(f),
+            Self::Mismatch(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for GatewayFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Fetch(error) => Some(&**error),
+            Self::Proof(error) => Some(error),
+            Self::NotAGateway | Self::TooMany | Self::Mismatch(_) => None,
+        }
+    }
+}
+
+impl From<FetchError> for GatewayFailure {
+    fn from(error: FetchError) -> Self {
+        Self::Fetch(Box::new(error))
+    }
+}
+
+impl From<PortableError> for GatewayFailure {
+    fn from(error: PortableError) -> Self {
+        Self::Proof(error)
+    }
 }
 
 impl fmt::Display for FetchError {
@@ -136,12 +324,15 @@ impl fmt::Display for FetchError {
         match self {
             Self::Request(error) => error.fmt(f),
             Self::Signing(error) => write!(f, "signing: {error}"),
+            Self::InvalidHeader { name, error } => write!(f, "signing: {name}: {error}"),
             Self::Redirect(error) => write!(f, "redirect: {error}"),
             Self::Status(status) => write!(f, "HTTP {status}"),
             Self::NotActivityPub(content_type) => {
                 write!(f, "not ActivityPub: {content_type:?}")
             }
-            Self::Invalid(error) => write!(f, "not a JSON object: {error}"),
+            Self::Json(error) => write!(f, "not a JSON object: {error}"),
+            Self::Invalid(why) => write!(f, "not a JSON object: {why}"),
+            Self::Owner(error) => write!(f, "owner: {error}"),
             Self::NoId => f.write_str("document has no id"),
             Self::CrossOrigin { id, url } => {
                 write!(f, "document served from {url} claims id {id}")
@@ -159,8 +350,8 @@ impl fmt::Display for FetchError {
             }
             Self::Portable(tried) => {
                 f.write_str("no gateway served it:")?;
-                for (gateway, why) in tried {
-                    write!(f, " {gateway}: {why};")?;
+                for error in tried {
+                    write!(f, " {error};")?;
                 }
                 Ok(())
             }
@@ -168,7 +359,28 @@ impl fmt::Display for FetchError {
     }
 }
 
-impl std::error::Error for FetchError {}
+impl std::error::Error for FetchError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Request(error) => Some(error),
+            Self::Signing(error) => Some(error),
+            Self::InvalidHeader { error, .. } => Some(error),
+            Self::Redirect(error) => Some(error),
+            Self::Json(error) => Some(error),
+            Self::Owner(error) => Some(error),
+            Self::Read(error) => Some(error),
+            Self::Portable(tried) => tried.last().map(|error| error as _),
+            Self::Status(_)
+            | Self::NotActivityPub(_)
+            | Self::Invalid(_)
+            | Self::NoId
+            | Self::CrossOrigin { .. }
+            | Self::ForeignAuthor { .. }
+            | Self::Oversized(_)
+            | Self::Timeout(_) => None,
+        }
+    }
+}
 
 impl From<RequestError> for FetchError {
     fn from(error: RequestError) -> Self {
@@ -189,6 +401,44 @@ pub struct Document {
     /// proof signs, such as a `@context` after the one the proof restates,
     /// is left out.
     pub json: Value,
+}
+
+impl Document {
+    /// An actor's `inbox`, when it is an `http` or `https` URL. A portable
+    /// actor's is not one: it is delivered to at the actor's gateways
+    /// ([`Deliverer::send_portable`](crate::deliverer::Deliverer::send_portable)).
+    #[must_use]
+    pub fn inbox(&self) -> Option<Url> {
+        web_url(self.json.get("inbox"))
+    }
+
+    /// The inbox an actor's server shares between everyone on it, its
+    /// `endpoints.sharedInbox`, if it has one.
+    #[must_use]
+    pub fn shared_inbox(&self) -> Option<Url> {
+        web_url(
+            self.json
+                .get("endpoints")
+                .and_then(|endpoints| endpoints.get("sharedInbox")),
+        )
+    }
+
+    /// Where to deliver an activity addressed to an actor: its server's
+    /// [shared inbox](Self::shared_inbox), so that an activity for many
+    /// people there is sent once, or its own [inbox](Self::inbox) when there
+    /// is none. `None` when the document names neither: it is not an actor,
+    /// or it is a portable one.
+    #[must_use]
+    pub fn delivery_inbox(&self) -> Option<Url> {
+        self.shared_inbox().or_else(|| self.inbox())
+    }
+}
+
+/// `value`, when it is an `http` or `https` URL.
+fn web_url(value: Option<&Value>) -> Option<Url> {
+    Url::parse(value?.as_str()?)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
 }
 
 /// A document fetched, established and read into a vocabulary type.
@@ -455,18 +705,24 @@ impl Fetcher {
             }
             redirects += 1;
             if redirects > self.client.config().max_redirects {
-                return Err(FetchError::Redirect("too many redirects".into()));
+                return Err(FetchError::Redirect(RedirectError::TooMany));
             }
             let location = response
                 .headers
                 .get("location")
                 .and_then(|value| value.to_str().ok())
-                .ok_or_else(|| FetchError::Redirect("no Location".into()))?;
-            let next = url
-                .join(location)
-                .map_err(|error| FetchError::Redirect(format!("{location:?}: {error}")))?;
+                .ok_or_else(|| FetchError::Redirect(RedirectError::NoLocation))?;
+            let next = url.join(location).map_err(|error| {
+                FetchError::Redirect(RedirectError::InvalidLocation {
+                    location: location.to_owned(),
+                    error,
+                })
+            })?;
             if url.scheme() == "https" && next.scheme() != "https" {
-                return Err(FetchError::Redirect(format!("{url} to {next}")));
+                return Err(FetchError::Redirect(RedirectError::Insecure {
+                    from: url.into(),
+                    to: next.into(),
+                }));
             }
             url = next;
         }
@@ -534,7 +790,7 @@ impl Fetcher {
                     &key.private_key,
                     chrono::Utc::now().timestamp(),
                 )
-                .map_err(|error| FetchError::Signing(error.to_string()))?;
+                .map_err(FetchError::Signing)?;
                 insert(&mut headers, "date", &signed.date)?;
                 insert(&mut headers, "signature", &signed.signature)?;
             }
@@ -547,7 +803,7 @@ impl Fetcher {
                     &rfc9421::SigningKey::Key(&key.private_key),
                     chrono::Utc::now().timestamp(),
                 )
-                .map_err(|error| FetchError::Signing(error.to_string()))?;
+                .map_err(FetchError::Signing)?;
                 insert(&mut headers, "signature-input", &signed.signature_input)?;
                 insert(&mut headers, "signature", &signed.signature)?;
             }
@@ -732,17 +988,17 @@ impl Fetcher {
                 continue;
             }
             if !portable::is_gateway(gateway) {
-                tried.push((gateway.to_owned(), "not a gateway".into()));
+                tried.push(GatewayError::new(gateway, GatewayFailure::NotAGateway));
                 continue;
             }
             if asked.len() == portable::MAX_GATEWAYS {
-                tried.push((gateway.to_owned(), "not asked: too many gateways".into()));
+                tried.push(GatewayError::new(gateway, GatewayFailure::TooMany));
                 break;
             }
             asked.push(gateway);
             match self.ask_gateway(uri, gateway, key).await {
                 Ok(document) => return Ok(document),
-                Err(why) => tried.push((gateway.to_owned(), why)),
+                Err(why) => tried.push(GatewayError::new(gateway, why)),
             }
         }
         Err(FetchError::Portable(tried))
@@ -753,11 +1009,9 @@ impl Fetcher {
         uri: &ApUri,
         gateway: &str,
         key: Option<&SenderKey>,
-    ) -> Result<Document, String> {
+    ) -> Result<Document, GatewayFailure> {
         let document = self.served_by_gateway(uri, gateway, key).await?;
-        let verified = portable::verified(&document.json, self.resolver())
-            .await
-            .map_err(|error| error.to_string())?;
+        let verified = portable::verified(&document.json, self.resolver()).await?;
         Ok(proven(document, &verified))
     }
 
@@ -768,14 +1022,11 @@ impl Fetcher {
         uri: &ApUri,
         gateway: &str,
         key: Option<&SenderKey>,
-    ) -> Result<Document, String> {
-        let url = Url::parse(&uri.at_gateway(gateway)).map_err(|error| error.to_string())?;
-        let response = self
-            .follow(&url, PORTABLE_ACCEPT, key)
-            .await
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Document, GatewayFailure> {
+        let url = Url::parse(&uri.at_gateway(gateway)).map_err(|_| GatewayFailure::NotAGateway)?;
+        let response = self.follow(&url, PORTABLE_ACCEPT, key).await?;
         if !(200..300).contains(&response.status) {
-            return Err(FetchError::Status(response.status).to_string());
+            return Err(FetchError::Status(response.status).into());
         }
         let content_type = response
             .headers
@@ -783,17 +1034,19 @@ impl Fetcher {
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default();
         if !is_activity_content_type(content_type) {
-            return Err(FetchError::NotActivityPub(content_type.to_owned()).to_string());
+            return Err(FetchError::NotActivityPub(content_type.to_owned()).into());
         }
-        let json: Value =
-            serde_json::from_slice(&response.body).map_err(|error| error.to_string())?;
-        self.within_limits(&json)
-            .map_err(|error| error.to_string())?;
+        let json: Value = serde_json::from_slice(&response.body).map_err(FetchError::Json)?;
+        self.within_limits(&json)?;
         let id = json.get("id").and_then(Value::as_str).unwrap_or_default();
         match ApUri::parse(id) {
             Some(served) if served == *uri => {}
-            Some(served) => return Err(format!("served {served} for {uri}")),
-            None => return Err(format!("served {id:?} for {uri}")),
+            Some(served) => {
+                return Err(GatewayFailure::Mismatch(format!(
+                    "served {served} for {uri}"
+                )));
+            }
+            None => return Err(GatewayFailure::Mismatch(format!("served {id:?} for {uri}"))),
         }
         Ok(Document {
             id: id.to_owned(),
@@ -816,8 +1069,9 @@ impl Fetcher {
     ///
     /// # Errors
     ///
-    /// [`FetchError::Invalid`] when `owner` is not an authentic portable
-    /// actor or `iri` is not under its DID, and [`FetchError::Portable`],
+    /// [`FetchError::Owner`] when `owner` is not an authentic portable
+    /// actor, [`FetchError::Invalid`] when `iri` is not under its DID, and
+    /// [`FetchError::Portable`],
     /// with why each gateway was passed over, when none served it.
     pub async fn portable_collection(
         &self,
@@ -837,7 +1091,7 @@ impl Fetcher {
     ) -> Result<Document, FetchError> {
         let actor = portable::verify(owner, self.resolver())
             .await
-            .map_err(|error| FetchError::Invalid(format!("owner: {error}")))?;
+            .map_err(FetchError::Owner)?;
         let uri = ApUri::parse(iri)
             .filter(|uri| uri.did() == actor.did())
             .ok_or_else(|| FetchError::Invalid(format!("{iri} is not {actor}'s")))?;
@@ -859,7 +1113,7 @@ impl Fetcher {
             let document = match self.served_by_gateway(&uri, gateway, key).await {
                 Ok(document) => document,
                 Err(why) => {
-                    tried.push((gateway.clone(), why));
+                    tried.push(GatewayError::new(gateway, why));
                     continue;
                 }
             };
@@ -867,13 +1121,13 @@ impl Fetcher {
                 portable::verified(&document.json, self.resolver())
                     .await
                     .map(|verified| proven(document, &verified))
-                    .map_err(|error| error.to_string())
+                    .map_err(GatewayFailure::from)
             } else {
                 unsecured_collection(&document, gateway, &uri, &listed).map(|()| document)
             };
             match taken {
                 Ok(document) => return Ok(document),
-                Err(why) => tried.push((gateway.clone(), why)),
+                Err(why) => tried.push(GatewayError::new(gateway, why)),
             }
         }
         Err(FetchError::Portable(tried))
@@ -925,11 +1179,11 @@ impl Fetcher {
                     continue;
                 }
                 if !portable::is_gateway(gateway) {
-                    tried.push(((*gateway).to_owned(), "not a gateway".into()));
+                    tried.push(GatewayError::new(*gateway, GatewayFailure::NotAGateway));
                     continue;
                 }
                 if asked.len() == portable::MAX_GATEWAYS {
-                    tried.push(((*gateway).to_owned(), "not asked: too many gateways".into()));
+                    tried.push(GatewayError::new(*gateway, GatewayFailure::TooMany));
                     break;
                 }
                 asked.push(gateway);
@@ -946,7 +1200,7 @@ impl Fetcher {
         for place in places {
             match self.media_at(&place, &expected, key).await {
                 Ok(media) => return Ok(media),
-                Err(why) => tried.push((place, why)),
+                Err(why) => tried.push(GatewayError::new(place, why)),
             }
         }
         Err(FetchError::Portable(tried))
@@ -957,20 +1211,23 @@ impl Fetcher {
         place: &str,
         expected: &Hashlink,
         key: Option<&SenderKey>,
-    ) -> Result<Media, String> {
-        let url = Url::parse(place).map_err(|error| error.to_string())?;
+    ) -> Result<Media, GatewayFailure> {
+        let url = Url::parse(place)
+            .map_err(|_| FetchError::Request(RequestError::InvalidUrl(place.to_owned())))?;
         if !matches!(url.scheme(), "http" | "https") {
-            return Err(format!("not fetched: {}", url.scheme()));
+            return Err(GatewayFailure::Mismatch(format!(
+                "not fetched: {}",
+                url.scheme()
+            )));
         }
-        let response = self
-            .follow(&url, "*/*", key)
-            .await
-            .map_err(|error| error.to_string())?;
+        let response = self.follow(&url, "*/*", key).await?;
         if !(200..300).contains(&response.status) {
-            return Err(FetchError::Status(response.status).to_string());
+            return Err(FetchError::Status(response.status).into());
         }
         if !expected.matches(&response.body) {
-            return Err(format!("not what {expected} names"));
+            return Err(GatewayFailure::Mismatch(format!(
+                "not what {expected} names"
+            )));
         }
         let content_type = response
             .headers
@@ -1049,7 +1306,7 @@ impl Fetcher {
         match serde_json::from_slice(&response.body) {
             Ok(document @ Value::Object(_)) => Ok(document),
             Ok(_) => Err(FetchError::Invalid(format!("{url} is not a JSON object"))),
-            Err(error) => Err(FetchError::Invalid(format!("{url}: {error}"))),
+            Err(error) => Err(FetchError::Json(error)),
         }
     }
 
@@ -1111,8 +1368,7 @@ fn establish(response: Response) -> Result<Document, FetchError> {
     if !is_activity_content_type(content_type) {
         return Err(FetchError::NotActivityPub(content_type.to_owned()));
     }
-    let json: Value = serde_json::from_slice(&response.body)
-        .map_err(|error| FetchError::Invalid(error.to_string()))?;
+    let json: Value = serde_json::from_slice(&response.body).map_err(FetchError::Json)?;
     if !json.is_object() {
         return Err(FetchError::Invalid("not an object".into()));
     }
@@ -1172,9 +1428,12 @@ fn unsecured_collection(
     gateway: &str,
     uri: &ApUri,
     listed: &[ApUri],
-) -> Result<(), String> {
+) -> Result<(), GatewayFailure> {
     if !same_origin(document.url.as_str(), gateway) {
-        return Err(format!("served from {}, not the gateway", document.url));
+        return Err(GatewayFailure::Mismatch(format!(
+            "served from {}, not the gateway",
+            document.url
+        )));
     }
     let kinds = ["Collection", "OrderedCollection"];
     let pages = ["CollectionPage", "OrderedCollectionPage"];
@@ -1193,14 +1452,14 @@ fn unsecured_collection(
         {
             return Ok(());
         }
-        return Err(format!(
+        return Err(GatewayFailure::Mismatch(format!(
             "page of {part_of:?}, not of its owner's collection"
-        ));
+        )));
     }
-    Err(format!(
+    Err(GatewayFailure::Mismatch(format!(
         "no proof, and not a collection of its owner: {}",
         document.json.get("type").unwrap_or(&Value::Null)
-    ))
+    )))
 }
 
 fn same_origin(a: &str, b: &str) -> bool {
@@ -1276,8 +1535,10 @@ fn headers(accept: &str) -> Result<HeaderMap, FetchError> {
 }
 
 fn insert(headers: &mut HeaderMap, name: &'static str, value: &str) -> Result<(), FetchError> {
-    let value = HeaderValue::from_str(value)
-        .map_err(|error| FetchError::Signing(format!("{name}: {error}")))?;
+    let value = HeaderValue::from_str(value).map_err(|error| FetchError::InvalidHeader {
+        name: name.to_owned(),
+        error: error.into(),
+    })?;
     headers.insert(name, value);
     Ok(())
 }
@@ -1285,6 +1546,62 @@ fn insert(headers: &mut HeaderMap, name: &'static str, value: &str) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn actor(json: Value) -> Document {
+        Document {
+            id: "https://a.example/alice".into(),
+            url: Url::parse("https://a.example/alice").unwrap(),
+            json,
+        }
+    }
+
+    #[test]
+    fn an_actor_is_delivered_to_at_its_shared_inbox_if_it_has_one() {
+        let inbox = "https://a.example/alice/inbox";
+        let shared = "https://a.example/inbox";
+        let with = |endpoints: Value| actor(json!({"inbox": inbox, "endpoints": endpoints}));
+        let both = with(json!({"sharedInbox": shared}));
+        assert_eq!(both.delivery_inbox().unwrap().as_str(), shared);
+        assert_eq!(both.inbox().unwrap().as_str(), inbox);
+        for endpoints in [
+            json!({}),
+            Value::Null,
+            json!({"sharedInbox": "ap://did:key:z6/inbox"}),
+        ] {
+            let own = with(endpoints);
+            assert_eq!(own.shared_inbox(), None);
+            assert_eq!(own.delivery_inbox().unwrap().as_str(), inbox);
+        }
+        assert_eq!(actor(json!({"type": "Note"})).delivery_inbox(), None);
+    }
+
+    #[test]
+    fn errors_say_whether_to_try_again_and_keep_their_cause() {
+        use std::error::Error as _;
+
+        for status in [400, 404, 410, 451] {
+            assert!(FetchError::Status(status).is_permanent(), "{status}");
+        }
+        for status in [401, 403, 408, 429, 500, 501, 503] {
+            assert!(!FetchError::Status(status).is_permanent(), "{status}");
+        }
+        assert!(!FetchError::Timeout(DEFAULT_DEADLINE).is_permanent());
+        let refused = FetchError::Request(RequestError::Refused("10.0.0.1".into()));
+        assert!(refused.is_permanent());
+        assert!(refused.source().unwrap().is::<RequestError>());
+
+        let tried = |statuses: &[u16]| {
+            FetchError::Portable(
+                statuses
+                    .iter()
+                    .map(|status| GatewayError::new("https://g", FetchError::Status(*status)))
+                    .collect(),
+            )
+        };
+        assert!(tried(&[404, 410]).is_permanent());
+        assert!(!tried(&[404, 503]).is_permanent());
+    }
 
     #[test]
     fn activitystreams_is_recognised_in_either_media_type() {

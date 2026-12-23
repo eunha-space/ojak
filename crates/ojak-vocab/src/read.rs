@@ -75,7 +75,15 @@ impl fmt::Display for ReadError {
     }
 }
 
-impl core::error::Error for ReadError {}
+impl core::error::Error for ReadError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::JsonLd(error) => Some(error),
+            Self::Shape(error) => Some(error),
+            Self::Value(error) => Some(error),
+        }
+    }
+}
 
 /// Read a document from another server into a vocabulary type.
 ///

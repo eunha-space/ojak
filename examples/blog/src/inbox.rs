@@ -12,7 +12,6 @@ use crate::store::{Comment, Follower};
 use ojak::federation::{Context, Error, Received};
 use ojak_vocab::{AnyObject, Create, Delete, Follow, Like, Undo};
 use serde_json::json;
-use url::Url;
 
 // #region follow
 /// Someone follows the blog: note where to deliver to them, and accept.
@@ -34,11 +33,9 @@ pub async fn follow(ctx: Context<App>, follow: Received<Follow>) -> Result<(), E
     // The follower's actor document says where their inbox is. The fetch
     // is signed with the author's key, for servers that require it.
     let actor = blog.fetcher.lookup(&follow.sender, Some(&blog.key)).await?;
-    let inbox = actor.json["endpoints"]["sharedInbox"]
-        .as_str()
-        .or_else(|| actor.json["inbox"].as_str())
-        .ok_or("the follower has no inbox")?;
-    let inbox: Url = inbox.parse()?;
+    let inbox = actor
+        .delivery_inbox()
+        .ok_or_else(|| Error::msg("the follower has no inbox").permanent())?;
     blog.store().follow(
         follow.sender.clone(),
         Follower {

@@ -83,7 +83,7 @@ pub enum Error {
     /// What came back is not a JSON object with an `@context` member.
     NotAContext(String),
     /// The application's loader failed.
-    Load(String, String),
+    Load(String, crate::Error),
     /// The key-value store failed. [`fetch_cached`] reports a failing store
     /// to its caller rather than failing with this.
     Kv(KvError),
@@ -120,7 +120,22 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Request(_, error) => Some(error),
+            Self::Load(_, error) => error.chain().next(),
+            Self::Kv(error) => Some(error),
+            Self::JsonLd(error) => Some(error),
+            Self::InvalidIri(_)
+            | Self::Status(..)
+            | Self::MediaType(..)
+            | Self::NotAContext(_)
+            | Self::TooMany(_)
+            | Self::TimedOut => None,
+        }
+    }
+}
 
 /// Fetch the context `iri` names, as `JsonLdHelper#load_jsonld_context`
 /// requests one: a GET asking for [`MEDIA_TYPE`], taken only when it
@@ -214,7 +229,7 @@ pub async fn fetch_cached<K: KvStore>(
 ///
 /// When a context cannot be loaded or is not a context, when there are more
 /// than the limits allow, or when the document cannot be expanded.
-pub async fn resolve<F, Fut, E>(
+pub async fn resolve<F, Fut>(
     registry: &Registry,
     document: &Value,
     limits: Limits,
@@ -222,8 +237,7 @@ pub async fn resolve<F, Fut, E>(
 ) -> Result<Option<Registry>, Error>
 where
     F: FnMut(String) -> Fut,
-    Fut: Future<Output = Result<String, E>>,
-    E: fmt::Display,
+    Fut: Future<Output = Result<String, crate::Error>>,
 {
     tokio::time::timeout(
         limits.timeout,
@@ -233,7 +247,7 @@ where
     .unwrap_or(Err(Error::TimedOut))
 }
 
-async fn resolve_within<F, Fut, E>(
+async fn resolve_within<F, Fut>(
     registry: &Registry,
     document: &Value,
     limits: Limits,
@@ -241,8 +255,7 @@ async fn resolve_within<F, Fut, E>(
 ) -> Result<Option<Registry>, Error>
 where
     F: FnMut(String) -> Fut,
-    Fut: Future<Output = Result<String, E>>,
-    E: fmt::Display,
+    Fut: Future<Output = Result<String, crate::Error>>,
 {
     let mut extended: Option<Registry> = None;
     let mut loaded = 0;
@@ -264,7 +277,7 @@ where
             }
             let body = load(iri.clone())
                 .await
-                .map_err(|error| Error::Load(iri.clone(), error.to_string()))?;
+                .map_err(|error| Error::Load(iri.clone(), error))?;
             let parsed: Value =
                 serde_json::from_str(&body).map_err(|_| Error::NotAContext(iri.clone()))?;
             if !parsed
@@ -299,7 +312,7 @@ mod tests {
         let registry = Registry::bundled();
         let document = signed_with(json!("https://www.w3.org/ns/activitystreams"));
         let resolved = resolve(&registry, &document, Limits::default(), |iri| async move {
-            Err::<String, _>(format!("asked for {iri}"))
+            Err(format!("asked for {iri}").into())
         })
         .await
         .unwrap();
@@ -317,7 +330,7 @@ mod tests {
         let resolved = resolve(&registry, &document, Limits::default(), |iri| {
             asked.borrow_mut().push(iri.clone());
             async move {
-                Ok::<_, String>(match iri.as_str() {
+                Ok(match iri.as_str() {
                     "https://a.example/ns" => json!({"@context": [
                         "https://a.example/more",
                         {"mood": "https://a.example/ns#mood"}
@@ -362,7 +375,7 @@ mod tests {
             ..Limits::default()
         };
         let result = resolve(&registry, &document, limits, |_| async {
-            Ok::<_, String>(json!({"@context": {}}).to_string())
+            Ok(json!({"@context": {}}).to_string())
         })
         .await;
         assert!(matches!(result, Err(Error::TooMany(2))), "{result:?}");
@@ -375,7 +388,7 @@ mod tests {
         // Each names the next, forever.
         let result = resolve(&registry, &document, Limits::default(), |iri| async move {
             let n: u32 = iri.rsplit('/').next().unwrap().parse().unwrap();
-            Ok::<_, String>(json!({"@context": format!("https://a.example/{}", n + 1)}).to_string())
+            Ok(json!({"@context": format!("https://a.example/{}", n + 1)}).to_string())
         })
         .await;
         assert!(matches!(result, Err(Error::TooMany(8))), "{result:?}");
@@ -387,7 +400,7 @@ mod tests {
         let document = signed_with(json!("https://a.example/ns"));
         for body in ["not json", "[1, 2]", "{\"terms\": {}}"] {
             let result = resolve(&registry, &document, Limits::default(), |_| async move {
-                Ok::<_, String>(body.to_owned())
+                Ok(body.to_owned())
             })
             .await;
             assert!(
@@ -396,7 +409,7 @@ mod tests {
             );
         }
         let result = resolve(&registry, &document, Limits::default(), |_| async {
-            Err::<String, _>("gone")
+            Err("gone".into())
         })
         .await;
         assert!(matches!(result, Err(Error::Load(_, _))), "{result:?}");
@@ -412,7 +425,7 @@ mod tests {
         };
         let result = resolve(&registry, &document, limits, |_| async {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            Ok::<_, String>(json!({"@context": {}}).to_string())
+            Ok(json!({"@context": {}}).to_string())
         })
         .await;
         assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");

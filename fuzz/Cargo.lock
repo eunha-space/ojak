@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "ojak-jsonld"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "iri-string",
  "serde_json",
@@ -615,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "ojak-sig"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "base64",
  "bs58",

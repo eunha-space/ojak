@@ -4,7 +4,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
-use ojak::federation::{Federation, Found};
+use ojak::federation::{Federation, Found, SignedFetch};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -15,7 +15,7 @@ fn app() -> Router {
             ojak::federation::ActorKind::new("person"),
             "/ap/users/{id}",
             |_, id: String| async move {
-                Ok::<_, String>(Found::Found(
+                Ok(Found::Found(
                     json!({"id": format!("https://oeee.test/ap/users/{id}")}),
                 ))
             },
@@ -84,17 +84,18 @@ async fn an_inbox_post_is_read_and_received() {
         .actor(
             ojak::federation::ActorKind::new("person"),
             "/ap/users/{id}",
-            |_, _: String| async move { Ok::<_, String>(Found::NotFound) },
+            |_, _: String| async move { Ok(Found::NotFound) },
         )
         .shared_inbox("/ap/inbox")
         .signed_fetch(
-            Arc::new(Fetcher::new(
-                Client::new(ClientConfig::default()).unwrap(),
-                Scheme::DraftCavage,
-            )),
-            MemoryKvStore::new(),
-            Duration::from_secs(60),
-            |_| async { Ok::<_, String>(None) },
+            SignedFetch::new(
+                Arc::new(Fetcher::new(
+                    Client::new(ClientConfig::default()).unwrap(),
+                    Scheme::DraftCavage,
+                )),
+                MemoryKvStore::new(),
+            )
+            .key_ttl(Duration::from_secs(60)),
         )
         .build()
         .unwrap();

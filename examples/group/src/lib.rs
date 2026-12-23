@@ -13,17 +13,16 @@ use ojak::client::{Client, ClientConfig};
 use ojak::deliverer::{Deliverer, DelivererConfig};
 use ojak::federation::{
     ActorKind, ActorRef, Collection, CollectionKind, Context, Error, Federation, First, Found,
-    InboxWorker, Page, PublicKey, Received, with_keys,
+    InboxWorker, Page, PublicKey, Received, SignedFetch, with_keys,
 };
 use ojak::fetch::Fetcher;
 use ojak::kv::MemoryKvStore;
 use ojak::queue::{MemoryQueue, SharedQueue, shared};
-use ojak::sig::{PrivateKey, Scheme, SenderKey};
+use ojak::sig::{Scheme, SenderKey};
 use ojak_vocab::{AnyObject, Create, Follow, Undo};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use url::Url;
 
 /// The one kind of actor here, of which there is one.
@@ -81,10 +80,7 @@ impl Group {
         let key_id = federation
             .uris(config.origin.clone())
             .key_id(GROUP, &config.name);
-        let key = SenderKey {
-            key_id: key_id.to_string(),
-            private_key: Arc::new(PrivateKey::from_pem(&config.private_key_pem)?),
-        };
+        let key = SenderKey::from_pem(key_id, &config.private_key_pem)?;
         Ok(Arc::new(Self {
             members: Mutex::default(),
             deliverer: Deliverer::new(
@@ -127,14 +123,14 @@ fn federation(
         .origin(config.origin.clone())
         .actor(GROUP, "/groups/{name}", group)
         .key_pairs(|ctx: Context<App>, actor: ActorRef| async move {
-            Ok::<_, Error>(vec![PublicKey::Rsa {
+            Ok(vec![PublicKey::Rsa {
                 id: ctx.key_id(actor.kind, &actor.identifier).to_string(),
                 pem: ctx.data().config.public_key_pem.clone(),
             }])
         })
         .handle(|ctx: Context<App>, name: String| async move {
             let ours = name == ctx.data().config.name;
-            Ok::<_, Error>(ours.then(|| ActorRef::new(GROUP, name)))
+            Ok(ours.then(|| ActorRef::new(GROUP, name)))
         })
         .inbox(GROUP, "/groups/{name}/inbox")
         // What it announced is not kept, so there is none of it to list.
@@ -149,10 +145,8 @@ fn federation(
         // Remote keys are kept for an hour, and their owners asked again
         // when something stops verifying.
         .signed_fetch(
-            fetcher,
-            MemoryKvStore::with_capacity(100_000),
-            Duration::from_secs(60 * 60),
-            |ctx: Context<App>| async move { Ok::<_, Error>(Some(ctx.data().key.clone())) },
+            SignedFetch::new(fetcher, MemoryKvStore::with_capacity(100_000))
+                .key(|ctx: Context<App>| async move { Ok(Some(ctx.data().key.clone())) }),
         )
         .on(follow)
         .on(undo)
@@ -164,12 +158,10 @@ fn federation(
 /// A collection of the group's that says how much is in it, and not what.
 fn counted(count: fn(&Group) -> usize) -> Collection<App> {
     Collection::new(|ctx: Context<App>, name: String, _| async move {
-        Ok::<_, Error>((name == ctx.data().config.name).then(Page::default))
+        Ok((name == ctx.data().config.name).then(Page::default))
     })
-    .count(
-        move |ctx: Context<App>, _| async move { Ok::<_, Error>(Some(count(ctx.data()) as u64)) },
-    )
-    .first_cursor(|_, _| async { Ok::<_, Error>(Some(First::Hidden)) })
+    .count(move |ctx: Context<App>, _| async move { Ok(Some(count(ctx.data()) as u64)) })
+    .first_cursor(|_, _| async { Ok(Some(First::Hidden)) })
 }
 
 /// The group, as a `Group`.
@@ -204,11 +196,9 @@ async fn follow(ctx: Context<App>, follow: Received<Follow>) -> Result<(), Error
         .fetcher
         .lookup(&follow.sender, Some(&group.key))
         .await?;
-    let inbox: Url = actor.json["endpoints"]["sharedInbox"]
-        .as_str()
-        .or_else(|| actor.json["inbox"].as_str())
-        .ok_or_else(|| Error::msg("the follower has no inbox").permanent())?
-        .parse()?;
+    let inbox = actor
+        .delivery_inbox()
+        .ok_or_else(|| Error::msg("the follower has no inbox").permanent())?;
     group.members().insert(follow.sender, inbox.clone());
     let accept = json!({
         "@context": "https://www.w3.org/ns/activitystreams",

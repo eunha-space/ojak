@@ -8,7 +8,7 @@
 //! and, to make a key, randomness. Ojak fetches keys and sends requests with
 //! them, and re-exports this crate as `ojak::sig`.
 
-#![warn(missing_docs)]
+#![warn(missing_debug_implementations, missing_docs)]
 
 extern crate alloc;
 
@@ -26,7 +26,7 @@ pub mod signature;
 pub mod verification;
 
 /// An RSA private key, parsed once; what a [`SenderKey`] signs with.
-pub use signature::PrivateKey;
+pub use signature::{PrivateKey, RsaKeyPair};
 
 /// The randomness keys are made with, which the caller supplies: the
 /// system's (`rand::rngs::SysRng` behind `rand_core::UnwrapErr`, or
@@ -60,6 +60,26 @@ pub struct SenderKey {
     pub key_id: String,
     /// The private half of the key `key_id` names.
     pub private_key: Arc<PrivateKey>,
+}
+
+impl SenderKey {
+    /// `private_key`, published as `key_id`.
+    #[must_use]
+    pub fn new(key_id: impl Into<String>, private_key: impl Into<Arc<PrivateKey>>) -> Self {
+        Self {
+            key_id: key_id.into(),
+            private_key: private_key.into(),
+        }
+    }
+
+    /// The private key in `pem`, published as `key_id`.
+    ///
+    /// # Errors
+    ///
+    /// When `pem` is not a private key [`PrivateKey::from_pem`] reads.
+    pub fn from_pem(key_id: impl Into<String>, pem: &str) -> Result<Self, Error> {
+        Ok(Self::new(key_id, PrivateKey::from_pem(pem)?))
+    }
 }
 
 /// Why something could not be signed or verified.

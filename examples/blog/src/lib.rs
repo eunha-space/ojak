@@ -20,7 +20,7 @@ use ojak::deliverer::{Deliverer, DelivererConfig};
 use ojak::federation::{Context, Federation};
 use ojak::fetch::Fetcher;
 use ojak::queue::MemoryQueue;
-use ojak::sig::{PrivateKey, Scheme, SenderKey};
+use ojak::sig::{Scheme, SenderKey};
 use std::sync::{Arc, Mutex};
 use url::Url;
 
@@ -72,10 +72,7 @@ impl Blog {
         let key_id = federation
             .uris(config.origin.clone())
             .key_id(activitypub::AUTHOR, &config.username);
-        let key = SenderKey {
-            key_id: key_id.to_string(),
-            private_key: Arc::new(PrivateKey::from_pem(&config.private_key_pem)?),
-        };
+        let key = SenderKey::from_pem(key_id, &config.private_key_pem)?;
         // The blog has one author, so one key signs everything it sends.
         let deliverer = Deliverer::new(
             MemoryQueue::new(),

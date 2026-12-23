@@ -13,7 +13,7 @@
 //!     default. A new key is made there on the first run.
 
 use ojak::client::ClientConfig;
-use ojak::sig::signature::generate_rsa_keypair;
+use ojak::sig::RsaKeyPair;
 use ojak_example_blog::{Blog, Config, router};
 use std::env;
 use std::path::Path;
@@ -22,7 +22,7 @@ use std::path::Path;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let var = |name: &str, default: &str| env::var(name).unwrap_or_else(|_| default.to_owned());
     let key_path = var("BLOG_KEY", "blog.pem");
-    let (private_key_pem, public_key_pem) = key_pair(Path::new(&key_path))?;
+    let keys = key_pair(Path::new(&key_path))?;
     let config = Config {
         origin: env::var("BLOG_ORIGIN")
             .map_err(|_| "set BLOG_ORIGIN to where the blog is reachable")?
@@ -30,8 +30,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         username: var("BLOG_USERNAME", "blog"),
         title: var("BLOG_TITLE", "My blog"),
         token: env::var("BLOG_TOKEN").unwrap_or_else(|_| new_token()),
-        private_key_pem,
-        public_key_pem,
+        private_key_pem: keys.private_pem,
+        public_key_pem: keys.public_pem,
         client: ClientConfig::default(),
     };
     let listen = var("BLOG_LISTEN", "127.0.0.1:8080");
@@ -83,16 +83,15 @@ fn new_token() -> String {
 
 /// The author's key pair: the private key at `path`, made there if there is
 /// none, and the public key beside it.
-fn key_pair(path: &Path) -> Result<(String, String), Box<dyn std::error::Error>> {
+fn key_pair(path: &Path) -> Result<RsaKeyPair, Box<dyn std::error::Error>> {
     let public = path.with_extension("pub.pem");
     if !path.exists() {
-        let (private, public_pem) =
-            generate_rsa_keypair(&mut rand_core::UnwrapErr(getrandom::SysRng))?;
-        std::fs::write(path, private)?;
-        std::fs::write(&public, public_pem)?;
+        let pair = RsaKeyPair::generate(&mut rand_core::UnwrapErr(getrandom::SysRng))?;
+        std::fs::write(path, pair.private_pem)?;
+        std::fs::write(&public, pair.public_pem)?;
     }
-    Ok((
-        std::fs::read_to_string(path)?,
-        std::fs::read_to_string(public)?,
-    ))
+    Ok(RsaKeyPair {
+        private_pem: std::fs::read_to_string(path)?,
+        public_pem: std::fs::read_to_string(public)?,
+    })
 }

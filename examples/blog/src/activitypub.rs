@@ -8,13 +8,12 @@ use crate::store::Post;
 use crate::{App, Config, inbox, web};
 use ojak::federation::{
     ActorKind, ActorRef, BuildError, Collection, CollectionKind, Context, Error, Federation, First,
-    Found, NodeInfo, ObjectKind, Page, PublicKey, Software, Values, with_keys,
+    Found, NodeInfo, ObjectKind, Page, PublicKey, SignedFetch, Software, Values, with_keys,
 };
 use ojak::fetch::Fetcher;
 use ojak::kv::MemoryKvStore;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::time::Duration;
 
 /// The kinds everything is registered under, and their templates.
 pub const AUTHOR: ActorKind = ActorKind::new("author");
@@ -43,14 +42,14 @@ pub fn federation(config: &Config, fetcher: Arc<Fetcher>) -> Result<Federation<A
         // WebFinger.
         .actor(AUTHOR, AUTHOR_PATH, author)
         .key_pairs(|ctx: Context<App>, actor: ActorRef| async move {
-            Ok::<_, Error>(vec![PublicKey::Rsa {
+            Ok(vec![PublicKey::Rsa {
                 id: ctx.key_id(actor.kind, &actor.identifier).to_string(),
                 pem: ctx.data().config.public_key_pem.clone(),
             }])
         })
         .handle(|ctx: Context<App>, username: String| async move {
             let ours = username == ctx.data().config.username;
-            Ok::<_, Error>(ours.then(|| ActorRef::new(AUTHOR, username)))
+            Ok(ours.then(|| ActorRef::new(AUTHOR, username)))
         })
         // Posts, and the activity that created each.
         .object(
@@ -74,7 +73,7 @@ pub fn federation(config: &Config, fetcher: Arc<Fetcher>) -> Result<Federation<A
             });
             info.usage.users_total = Some(1);
             info.usage.local_posts = Some(ctx.data().store().posts().count() as u64);
-            Ok::<_, Error>(info)
+            Ok(info)
         })
         // Where activities arrive, and what verifies them: the fetcher
         // fetches senders' keys, the store caches them, and the author's key
@@ -82,10 +81,8 @@ pub fn federation(config: &Config, fetcher: Arc<Fetcher>) -> Result<Federation<A
         .inbox(AUTHOR, "/users/{username}/inbox")
         .shared_inbox("/inbox")
         .signed_fetch(
-            fetcher,
-            MemoryKvStore::new(),
-            Duration::from_secs(60 * 60),
-            |ctx: Context<App>| async move { Ok::<_, Error>(Some(ctx.data().key.clone())) },
+            SignedFetch::new(fetcher, MemoryKvStore::new())
+                .key(|ctx: Context<App>| async move { Ok(Some(ctx.data().key.clone())) }),
         )
         .on(inbox::follow)
         .on(inbox::undo)
@@ -208,19 +205,19 @@ fn outbox() -> Collection<App> {
                 .take(PAGE_SIZE)
                 .map(|post| create(&ctx, post))
                 .collect::<Result<_, _>>()?;
-            Ok::<_, Error>(Some(Page {
+            Ok(Some(Page {
                 items,
                 next,
                 prev: None,
             }))
         },
     )
-    .count(|ctx: Context<App>, _| async move {
-        Ok::<_, Error>(Some(ctx.data().store().posts().count() as u64))
-    })
+    .count(
+        |ctx: Context<App>, _| async move { Ok(Some(ctx.data().store().posts().count() as u64)) },
+    )
     .first_cursor(|ctx: Context<App>, _| async move {
         let newest = ctx.data().store().posts().next().map_or(0, |post| post.id);
-        Ok::<_, Error>(Some(First::At(newest.to_string())))
+        Ok(Some(First::At(newest.to_string())))
     })
 }
 // #endregion outbox
@@ -230,11 +227,11 @@ fn outbox() -> Collection<App> {
 fn followers() -> Collection<App> {
     Collection::new(|ctx: Context<App>, username: String, _| async move {
         let ours = username == ctx.data().config.username;
-        Ok::<_, Error>(ours.then(Page::default))
+        Ok(ours.then(Page::default))
     })
-    .count(|ctx: Context<App>, _| async move {
-        Ok::<_, Error>(Some(ctx.data().store().follower_count() as u64))
-    })
-    .first_cursor(|_, _| async { Ok::<_, Error>(Some(First::Hidden)) })
+    .count(
+        |ctx: Context<App>, _| async move { Ok(Some(ctx.data().store().follower_count() as u64)) },
+    )
+    .first_cursor(|_, _| async { Ok(Some(First::Hidden)) })
 }
 // #endregion followers

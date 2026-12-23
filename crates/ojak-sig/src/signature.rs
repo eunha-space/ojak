@@ -562,13 +562,48 @@ pub(crate) fn parse_params(header: &str) -> BTreeMap<String, String> {
     map
 }
 
+/// An RSA key pair for an actor, PEM-encoded.
+#[derive(Clone, Eq, PartialEq)]
+pub struct RsaKeyPair {
+    /// The private key, as PKCS#8: what [`PrivateKey::from_pem`] reads, and
+    /// the application keeps to itself.
+    pub private_pem: String,
+    /// The public key, as SPKI: what the actor's document publishes as its
+    /// `publicKeyPem`.
+    pub public_pem: String,
+}
+
+/// Without the private key, so that it does not end up in a log.
+impl fmt::Debug for RsaKeyPair {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RsaKeyPair")
+            .field("public_pem", &self.public_pem)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RsaKeyPair {
+    /// A new key pair, 2048 bits.
+    ///
+    /// # Errors
+    ///
+    /// When the key cannot be made or encoded.
+    pub fn generate(rng: &mut impl CryptoRng) -> Result<Self, Error> {
+        let (private_pem, public_pem) = generate_rsa_keypair(rng)?;
+        Ok(Self {
+            private_pem,
+            public_pem,
+        })
+    }
+}
+
 /// A new RSA key pair for an actor, 2048 bits: the private key as PKCS#8
-/// PEM and the public key as SPKI PEM, the forms actor documents publish and
-/// [`PrivateKey::from_pem`] reads.
+/// PEM, then the public key as SPKI PEM. [`RsaKeyPair::generate`] makes the
+/// same, with a name for each.
 ///
 /// # Errors
 ///
-/// When `rng` fails, or the key cannot be encoded.
+/// When the key cannot be made or encoded.
 pub fn generate_rsa_keypair(rng: &mut impl CryptoRng) -> Result<(String, String), Error> {
     use rsa::pkcs8::{EncodePrivateKey as _, EncodePublicKey as _, LineEnding};
 

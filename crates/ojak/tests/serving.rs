@@ -9,7 +9,7 @@ use ojak::client::{Client, ClientConfig};
 use ojak::federation::Values;
 use ojak::federation::{
     Access, ActorRef, Collection, CollectionDocument, Context, Federation, First, Found, Handled,
-    NodeInfo, Page, PublicKey, Route, Signing, Software, with_keys,
+    NodeInfo, Page, PublicKey, Route, SignedFetch, Signing, Software, with_keys,
 };
 use ojak::fetch::Fetcher;
 use ojak::kv::MemoryKvStore;
@@ -18,7 +18,6 @@ use ojak::sig::signature::{self, PrivateKey};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use url::Url;
 
 const PRIVATE_KEY: &str = include_str!("../src/testing/rfc9421_test_key_rsa.pem");
@@ -39,7 +38,7 @@ fn canonical() -> Url {
     Url::parse("https://oeee.test").unwrap()
 }
 
-async fn person(ctx: Context<App>, id: String) -> Result<Found<Value>, String> {
+async fn person(ctx: Context<App>, id: String) -> Result<Found<Value>, ojak::Error> {
     let (username, name) = match id.as_str() {
         "1" => ("alice", "Alice"),
         "2" => return Ok(Found::Gone(None)),
@@ -66,7 +65,7 @@ async fn person(ctx: Context<App>, id: String) -> Result<Found<Value>, String> {
     Ok(Found::Found(actor))
 }
 
-async fn group(ctx: Context<App>, id: String) -> Result<Found<Value>, String> {
+async fn group(ctx: Context<App>, id: String) -> Result<Found<Value>, ojak::Error> {
     if id != "cafe" {
         return Ok(Found::NotFound);
     }
@@ -77,7 +76,7 @@ async fn group(ctx: Context<App>, id: String) -> Result<Found<Value>, String> {
     })))
 }
 
-async fn instance(ctx: Context<App>, _id: String) -> Result<Found<Value>, String> {
+async fn instance(ctx: Context<App>, _id: String) -> Result<Found<Value>, ojak::Error> {
     Ok(Found::Found(json!({
         "id": ctx.actor_uri(ojak::federation::ActorKind::new("instance"), "").as_str(),
         "type": "Application",
@@ -85,7 +84,7 @@ async fn instance(ctx: Context<App>, _id: String) -> Result<Found<Value>, String
     })))
 }
 
-async fn note(ctx: Context<App>, values: Values) -> Result<Found<Value>, String> {
+async fn note(ctx: Context<App>, values: Values) -> Result<Found<Value>, ojak::Error> {
     let id = values["post_id"].to_owned();
     match id.as_str() {
         "10" => {}
@@ -124,7 +123,7 @@ fn followers() -> Collection<App> {
     Collection::new(
         |ctx: Context<App>, id: String, cursor: Option<String>| async move {
             if id != "1" {
-                return Ok::<_, String>(None);
+                return Ok(None);
             }
             let all: Vec<Value> = (1..=5)
                 .map(|n| json!(format!("https://remote.test/users/{n}")))
@@ -138,33 +137,30 @@ fn followers() -> Collection<App> {
             }))
         },
     )
-    .count(|_, id: String| async move { Ok::<_, String>((id == "1").then_some(5)) })
+    .count(|_, id: String| async move { Ok((id == "1").then_some(5)) })
     .first_cursor(|_, id: String| async move {
-        Ok::<_, String>(match id.as_str() {
+        Ok(match id.as_str() {
             "1" => Some(First::At("0".into())),
             "3" => Some(First::Hidden),
             _ => None,
         })
     })
-    .last_cursor(|_, _| async move { Ok::<_, String>(Some("4".into())) })
+    .last_cursor(|_, _| async move { Ok(Some("4".into())) })
 }
 
 /// Featured, named by the canonical `/ap/users/{id}` form even when it is
 /// asked for under the handle form.
 fn featured_by_handle() -> Collection<App> {
     featured().uri(|ctx: Context<App>, handle: String| async move {
-        Ok::<_, String>(
-            (handle == "alice").then(|| {
-                ctx.collection_uri(ojak::federation::CollectionKind::new("featured"), "1")
-            }),
-        )
+        Ok((handle == "alice")
+            .then(|| ctx.collection_uri(ojak::federation::CollectionKind::new("featured"), "1")))
     })
 }
 
 fn featured() -> Collection<App> {
     Collection::new(
         |ctx: Context<App>, _id: String, _cursor: Option<String>| async move {
-            Ok::<_, String>(Some(Page {
+            Ok(Some(Page {
                 items: vec![json!(
                     ctx.object_uri(
                         ojak::federation::ObjectKind::new("note"),
@@ -181,7 +177,7 @@ fn featured() -> Collection<App> {
 /// The hashtags alice features, in no order that means anything.
 fn tags() -> Collection<App> {
     Collection::new(|_, id: String, _cursor: Option<String>| async move {
-        Ok::<_, String>((id == "1").then(|| Page {
+        Ok((id == "1").then(|| Page {
             items: vec![json!({"type": "Hashtag", "name": "#cats"})],
             ..Page::default()
         }))
@@ -207,14 +203,14 @@ fn outbox() -> Collection<App> {
             .map(|n| json!(format!("https://oeee.test/ap/posts/{n}")))
             .collect();
         let next = (below > 3).then(|| (below - 2).to_string());
-        Ok::<_, String>(Some(Page {
+        Ok(Some(Page {
             items,
             next,
             prev: None,
         }))
     })
-    .first_cursor(|_, _| async { Ok::<_, String>(Some(First::At(String::new()))) })
-    .count(|_, _| async { Ok::<_, String>(Some(5)) })
+    .first_cursor(|_, _| async { Ok(Some(First::At(String::new()))) })
+    .count(|_, _| async { Ok(Some(5)) })
     .count_pages()
     .page_query(
         |cursor| {
@@ -241,7 +237,7 @@ fn outbox() -> Collection<App> {
 
 /// A document that says how it may be cached, by whether it was asked for
 /// with a signature.
-async fn cached(ctx: Context<App>, _: Values) -> Result<Found<Value>, String> {
+async fn cached(ctx: Context<App>, _: Values) -> Result<Found<Value>, ojak::Error> {
     ctx.set_response_header("vary", Some("Signature"));
     if ctx.request_header("signature").is_some() {
         ctx.set_response_header("cache-control", Some("private, no-store"));
@@ -255,7 +251,7 @@ async fn cached(ctx: Context<App>, _: Values) -> Result<Found<Value>, String> {
 
 /// A note's replies, paged by a query of the application's own rather than
 /// Ojak's cursor: `?page=true&min_id=`.
-async fn replies(ctx: Context<App>, values: Values) -> Result<Found<Value>, String> {
+async fn replies(ctx: Context<App>, values: Values) -> Result<Found<Value>, ojak::Error> {
     let note = ctx.object_uri(
         ojak::federation::ObjectKind::new("note"),
         &[("post_id", &values["post_id"])],
@@ -348,7 +344,7 @@ fn builder() -> ojak::federation::Builder<App> {
             ojak::federation::ObjectKind::new("boost"),
             "/ap/boosts/{boost_id}",
             |_, _| async {
-                Ok::<_, String>(Found::Redirect(
+                Ok(Found::Redirect(
                     Url::parse("https://oeee.test/@alice/10").unwrap(),
                 ))
             },
@@ -365,13 +361,13 @@ fn builder() -> ojak::federation::Builder<App> {
         )
         .key_pairs(|ctx: Context<App>, actor: ActorRef| async move {
             let id = ctx.actor_uri(actor.kind, &actor.identifier);
-            Ok::<_, String>(vec![PublicKey::Rsa {
+            Ok(vec![PublicKey::Rsa {
                 id: format!("{id}#main-key"),
                 pem: "PEM".into(),
             }])
         })
         .handle(|_, username: String| async move {
-            Ok::<_, String>(match username.as_str() {
+            Ok(match username.as_str() {
                 "alice" => Some(ActorRef::new(
                     ojak::federation::ActorKind::new("person"),
                     "1",
@@ -384,10 +380,8 @@ fn builder() -> ojak::federation::Builder<App> {
             })
         })
         .map_alias(|_, url: Url| async move {
-            Ok::<_, String>(
-                (url.path() == "/@alice")
-                    .then(|| ActorRef::new(ojak::federation::ActorKind::new("person"), "1")),
-            )
+            Ok((url.path() == "/@alice")
+                .then(|| ActorRef::new(ojak::federation::ActorKind::new("person"), "1")))
         })
         .webfinger_links(|ctx, _, _| {
             vec![json!({
@@ -404,7 +398,7 @@ fn builder() -> ojak::federation::Builder<App> {
             });
             nodeinfo.open_registrations = true;
             nodeinfo.usage.users_total = Some(2);
-            Ok::<_, String>(nodeinfo)
+            Ok(nodeinfo)
         })
 }
 
@@ -977,7 +971,7 @@ async fn a_federation_that_could_not_route_is_not_built() {
     assert!(
         error(builder().authorize(
             ojak::federation::CollectionKind::new("outbox"),
-            |_, _, _| async { Ok::<_, String>(true) }
+            |_, _, _| async { Ok(true) }
         ))
         .contains("no collection of kind")
     );
@@ -1041,12 +1035,10 @@ fn with_signed_fetch(builder: ojak::federation::Builder<App>) -> Federation<App>
     })
     .unwrap();
     builder
-        .signed_fetch(
+        .signed_fetch(SignedFetch::new(
             Arc::new(Fetcher::new(client, Scheme::DraftCavage)),
             MemoryKvStore::new(),
-            Duration::from_secs(3600),
-            |_| async { Ok::<_, String>(None) },
-        )
+        ))
         .build()
         .unwrap()
 }
@@ -1102,7 +1094,7 @@ async fn authorize_refuses_what_it_does_not_allow() {
     // Secure mode for people: only signed requests see an actor.
     let federation = with_signed_fetch(builder().authorize(
         ojak::federation::ActorKind::new("person"),
-        |_, _, signer: Option<Url>| async move { Ok::<_, String>(signer.is_some()) },
+        |_, _, signer: Option<Url>| async move { Ok(signer.is_some()) },
     ));
 
     let unsigned = send(
@@ -1132,12 +1124,12 @@ async fn a_guard_verifies_only_what_it_asks_about() {
     let federation = with_signed_fetch(
         builder()
             .guard(ojak::federation::ActorKind::new("person"), |_, _| async {
-                Ok::<_, String>(Access::Allow)
+                Ok(Access::Allow)
             })
             .guard(
                 ojak::federation::ObjectKind::new("note"),
                 |ctx: Context<App>, values: Values| async move {
-                    Ok::<_, String>(match &values["post_id"] {
+                    Ok(match &values["post_id"] {
                         "10" => match ctx.signing().await {
                             Signing::Verified(_) => Access::Allow,
                             _ => Access::Unauthorized,
@@ -1183,7 +1175,7 @@ async fn a_key_on_a_blocked_server_is_never_fetched() {
     let seen = Arc::new(Mutex::new(None));
     let federation = with_signed_fetch(
         builder()
-            .blocked(|_, host: String| async move { Ok::<_, String>(host == "127.0.0.1") })
+            .blocked(|_, host: String| async move { Ok(host == "127.0.0.1") })
             .guard(ojak::federation::ActorKind::new("person"), {
                 let seen = seen.clone();
                 move |ctx: Context<App>, _| {
@@ -1196,7 +1188,7 @@ async fn a_key_on_a_blocked_server_is_never_fetched() {
                             _ => Access::Unauthorized,
                         };
                         *seen.lock().unwrap() = Some(signing);
-                        Ok::<_, String>(access)
+                        Ok(access)
                     }
                 }
             }),
@@ -1403,7 +1395,7 @@ async fn an_alias_is_authorized_as_its_kind() {
             )
             .authorize(
                 ojak::federation::ObjectKind::new("note"),
-                |_, _, signer: Option<Url>| async move { Ok::<_, String>(signer.is_some()) },
+                |_, _, signer: Option<Url>| async move { Ok(signer.is_some()) },
             ),
     );
     assert_eq!(get(&federation, "/ap/posts/10").await.status, 401);
@@ -1585,4 +1577,34 @@ async fn a_path_goes_to_the_most_specific_template_it_matches() {
 /// Whether `f` panics: what building the URI of a kind never registered does.
 fn panics<T>(f: impl FnOnce() -> T) -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err()
+}
+
+/// A second would silently replace the first.
+#[test]
+fn what_there_can_be_one_of_is_not_given_twice() {
+    let person = ojak::federation::ActorKind::new("person");
+    let handle = |_: Context<App>, _: String| async { Ok(None) };
+    let guard = |_: Context<App>, _: Values| async { Ok(ojak::federation::Access::Allow) };
+    let error = Federation::<App>::builder()
+        .origin(Url::parse("https://a.example").unwrap())
+        .actor(person, "/users/{name}", |_, _| async {
+            Ok(Found::NotFound)
+        })
+        .handle(handle)
+        .handle(handle)
+        .guard(person, guard)
+        .guard(person, guard)
+        .on_error(|_| {})
+        .on_error(|_| {})
+        .build()
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.problems(),
+        [
+            "handle is given twice",
+            "on_error is given twice",
+            "two guards for the actor of kind \"person\""
+        ]
+    );
 }

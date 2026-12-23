@@ -79,6 +79,7 @@ export default defineConfig({
           { text: "Getting started", link: "/getting-started" },
           { text: "Tutorial: a blog", link: "/tutorial" },
           { text: "Crates", link: "/crates" },
+          { text: "Upgrading", link: "/upgrading" },
           { text: "Showcase", link: "/showcase" },
         ],
       },

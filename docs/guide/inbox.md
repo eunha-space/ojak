@@ -93,7 +93,7 @@ unauthenticated.
     looked for again for five minutes, or for one when its server could not be
     reached. Requests can also name a different key each, so after a hundred
     fetches from one host in a minute that did not find the key they were for
-    (`Builder::max_fruitless_key_fetches`), it is not asked again until the
+    (`SignedFetch::max_fruitless_key_fetches`), it is not asked again until the
     minute is over: a request from it whose key is not held is answered 503
     with `Retry-After`, and its sender tries again. Fetches that do find it are
     not counted, so a large server's people are not limited. An actor's
@@ -309,7 +309,7 @@ Listeners are typed
 .shared_inbox("/ap/inbox")
 .on(on_follow) // async fn on_follow(ctx: Context<App>, follow: Received<Follow>)
 .on(on_create)
-.on::<Undo, _, _, _>(|ctx, undo| async move { … }) // a closure names its type
+.on::<Undo, _, _>(|ctx, undo| async move { … }) // a closure names its type
 ~~~~
 
 A listener is an async function of the context and a `Received<T>`:
@@ -372,7 +372,8 @@ the sender retries. A queue that refuses the activity is a 500 too.
 A listener whose error is permanent (`ojak::Error::permanent`) is not
 retried: inside the request the activity is answered 202 and stays seen, so
 that the sender's retry is not processed either, and in the worker its job
-fails at once.
+fails at once. An error of Ojak's own that trying again cannot mend, such as a
+`FetchError` for a 404, is permanent without being marked.
 
 An activity processed once is not processed again: its `id` goes into the
 key-value store, with a digest of the activity as it arrived, under the

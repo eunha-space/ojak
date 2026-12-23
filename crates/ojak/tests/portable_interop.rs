@@ -4,7 +4,7 @@
 //! from.
 
 use ojak::client::{Client, ClientConfig};
-use ojak::federation::{Context, Federation, Handled, Received};
+use ojak::federation::{Context, Federation, Handled, Received, SignedFetch};
 use ojak::fetch::Fetcher;
 use ojak::kv::MemoryKvStore;
 use ojak::portable::{self, ApUri, PortableError};
@@ -12,7 +12,6 @@ use ojak::sig::Scheme;
 use ojak_vocab::generated::{Create, Follow};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use url::Url;
 
 fn fixture(name: &str) -> Value {
@@ -63,7 +62,7 @@ struct Store {
 
 type App = Arc<Store>;
 
-fn record<T>(ctx: &Context<App>, received: &Received<T>) -> Result<(), String> {
+fn record<T>(ctx: &Context<App>, received: &Received<T>) -> Result<(), ojak::Error> {
     ctx.data()
         .received
         .lock()
@@ -77,17 +76,15 @@ fn federation() -> Federation<App> {
         .origin(Url::parse("https://fedify.example").unwrap())
         .shared_inbox("/inbox")
         // Nothing is fetched: a portable actor's proof is enough.
-        .signed_fetch(
+        .signed_fetch(SignedFetch::new(
             Arc::new(Fetcher::new(
                 Client::new(ClientConfig::default()).unwrap(),
                 Scheme::DraftCavage,
             )),
             MemoryKvStore::new(),
-            Duration::from_secs(3600),
-            |_| async { Ok::<_, String>(None) },
-        )
-        .on::<Follow, _, _, _>(|ctx, received| async move { record(&ctx, &received) })
-        .on::<Create, _, _, _>(|ctx, received| async move { record(&ctx, &received) })
+        ))
+        .on::<Follow, _, _>(|ctx, received| async move { record(&ctx, &received) })
+        .on::<Create, _, _>(|ctx, received| async move { record(&ctx, &received) })
         .build()
         .unwrap()
 }

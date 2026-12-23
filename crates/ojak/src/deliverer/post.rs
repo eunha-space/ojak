@@ -10,6 +10,7 @@
 //! Fedify gives each attempt thirty seconds: a slow peer that refuses the
 //! first scheme cannot hold a delivery slot for two requests' timeouts.
 
+use super::BlindRecipientsSigned;
 use crate::client::{Client, RequestError};
 use crate::sig::{Scheme, SenderKey, rfc9421, signature};
 use http::header::{HeaderMap, HeaderName, HeaderValue};
@@ -26,10 +27,27 @@ pub enum DeliveryError {
     /// The request was not answered, or was refused before it was sent.
     Request(RequestError),
     /// The request could not be signed.
-    Signing(String),
-    /// Something the delivery needs from the application, such as the
-    /// sender's key, could not be read just now.
-    Unavailable(String),
+    Signing(crate::sig::Error),
+    /// A header it is to be sent with cannot be one.
+    InvalidHeader {
+        /// The header's name.
+        name: String,
+        /// Why it cannot be sent.
+        error: http::Error,
+    },
+    /// The application has no key for its sender.
+    NoKey {
+        /// The name it was sent as.
+        sender: String,
+    },
+    /// It names blind recipients that cannot be taken out of it.
+    BlindRecipients(BlindRecipientsSigned),
+    /// There is nowhere to send it.
+    NoTarget,
+    /// The application could not say what key its sender signs with. Tried
+    /// again later, unless the error is
+    /// [permanent](crate::Error::is_permanent).
+    Unavailable(crate::Error),
     /// It was not sent: its destination has failed too often in a row, and
     /// the circuit breaker holds deliveries to it until its cool-off ends.
     Held {
@@ -74,9 +92,13 @@ impl DeliveryError {
         match self {
             Self::Status { status, .. } => permanent(*status),
             Self::Request(RequestError::Refused(_) | RequestError::InvalidUrl(_))
-            | Self::Signing(_) => true,
+            | Self::Signing(_)
+            | Self::InvalidHeader { .. }
+            | Self::NoKey { .. }
+            | Self::BlindRecipients(_)
+            | Self::NoTarget => true,
+            Self::Unavailable(error) => error.is_permanent(),
             Self::Request(RequestError::TooLarge | RequestError::Network(_))
-            | Self::Unavailable(_)
             | Self::Held { .. }
             | Self::TimedOut { .. } => false,
         }
@@ -115,7 +137,11 @@ impl fmt::Display for DeliveryError {
         match self {
             Self::Request(error) => error.fmt(f),
             Self::Signing(error) => write!(f, "signing: {error}"),
-            Self::Unavailable(error) => write!(f, "unavailable: {error}"),
+            Self::InvalidHeader { name, error } => write!(f, "signing: {name}: {error}"),
+            Self::NoKey { sender } => write!(f, "signing: no key for sender {sender}"),
+            Self::BlindRecipients(error) => write!(f, "signing: {error}"),
+            Self::NoTarget => f.write_str("nowhere to deliver"),
+            Self::Unavailable(error) => write!(f, "unavailable: key lookup: {error}"),
             Self::Held { retry_after } => write!(
                 f,
                 "held: its destination keeps failing; let through in {}s",
@@ -129,7 +155,22 @@ impl fmt::Display for DeliveryError {
     }
 }
 
-impl std::error::Error for DeliveryError {}
+impl std::error::Error for DeliveryError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Request(error) => Some(error),
+            Self::Signing(error) => Some(error),
+            Self::InvalidHeader { error, .. } => Some(error),
+            Self::BlindRecipients(error) => Some(error),
+            Self::Unavailable(error) => error.chain().next(),
+            Self::NoKey { .. }
+            | Self::NoTarget
+            | Self::Held { .. }
+            | Self::Status { .. }
+            | Self::TimedOut { .. } => None,
+        }
+    }
+}
 
 /// Deliver `body` to `inbox`, signed with `key`, trying `first` and then the
 /// other scheme if `first` is refused. Returns the scheme that was accepted.
@@ -167,13 +208,10 @@ pub async fn deliver_with_headers(
 ) -> Result<Scheme, DeliveryError> {
     let mut redacted = None;
     if let Ok(activity) = serde_json::from_slice(body)
-        && let std::borrow::Cow::Owned(activity) = super::delivery_activity(&activity)
-            .map_err(|error| DeliveryError::Signing(error.to_string()))?
+        && let std::borrow::Cow::Owned(activity) =
+            super::delivery_activity(&activity).map_err(DeliveryError::BlindRecipients)?
     {
-        redacted = Some(
-            serde_json::to_vec(&activity)
-                .map_err(|error| DeliveryError::Signing(error.to_string()))?,
-        );
+        redacted = Some(activity.to_string().into_bytes());
     }
     deliver_prepared(
         client,
@@ -229,10 +267,9 @@ async fn attempt(
     insert(&mut headers, "content-type", ACTIVITY_JSON)?;
     insert(&mut headers, "accept", ACTIVITY_JSON)?;
     for (name, value) in extra {
-        let header = HeaderName::try_from(name.as_str())
-            .map_err(|error| DeliveryError::Signing(format!("{name}: {error}")))?;
-        let value = HeaderValue::from_str(value)
-            .map_err(|error| DeliveryError::Signing(format!("{name}: {error}")))?;
+        let header =
+            HeaderName::try_from(name.as_str()).map_err(|error| invalid_header(name, error))?;
+        let value = HeaderValue::from_str(value).map_err(|error| invalid_header(name, error))?;
         headers.insert(header, value);
     }
     match scheme {
@@ -247,7 +284,7 @@ async fn attempt(
                 &[("content-type", ACTIVITY_JSON)],
                 chrono::Utc::now().timestamp(),
             )
-            .map_err(|error| DeliveryError::Signing(error.to_string()))?;
+            .map_err(DeliveryError::Signing)?;
             insert(&mut headers, "date", &signed.date)?;
             insert(&mut headers, "digest", &signed.digest)?;
             insert(&mut headers, "signature", &signed.signature)?;
@@ -261,7 +298,7 @@ async fn attempt(
                 &rfc9421::SigningKey::Key(&key.private_key),
                 chrono::Utc::now().timestamp(),
             )
-            .map_err(|error| DeliveryError::Signing(error.to_string()))?;
+            .map_err(DeliveryError::Signing)?;
             insert(&mut headers, "signature-input", &signed.signature_input)?;
             insert(&mut headers, "signature", &signed.signature)?;
             if let Some(digest) = &signed.content_digest {
@@ -296,8 +333,14 @@ async fn attempt(
 }
 
 fn insert(headers: &mut HeaderMap, name: &'static str, value: &str) -> Result<(), DeliveryError> {
-    let value = HeaderValue::from_str(value)
-        .map_err(|error| DeliveryError::Signing(format!("{name}: {error}")))?;
+    let value = HeaderValue::from_str(value).map_err(|error| invalid_header(name, error))?;
     headers.insert(HeaderName::from_static(name), value);
     Ok(())
+}
+
+fn invalid_header(name: &str, error: impl Into<http::Error>) -> DeliveryError {
+    DeliveryError::InvalidHeader {
+        name: name.to_owned(),
+        error: error.into(),
+    }
 }

@@ -146,7 +146,7 @@ fn key() -> SenderKey {
 struct Keys;
 
 impl SenderKeys for Keys {
-    async fn key(&self, sender: &str) -> Result<Option<SenderKey>, QueueError> {
+    async fn key(&self, sender: &str) -> Result<Option<SenderKey>, ojak::Error> {
         Ok((sender == "alice").then(key))
     }
 }
@@ -1266,7 +1266,7 @@ async fn deliverers_sharing_a_breaker_store_count_failures_together() {
 struct GoneKeys;
 
 impl SenderKeys for GoneKeys {
-    async fn key(&self, sender: &str) -> Result<Option<SenderKey>, QueueError> {
+    async fn key(&self, sender: &str) -> Result<Option<SenderKey>, ojak::Error> {
         Ok(matches!(sender, "alice" | "gone").then(key))
     }
 

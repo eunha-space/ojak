@@ -317,15 +317,19 @@ may mean fetching the signer's key:
 Signed fetches are configured once:
 
 ~~~~ rust
-.signed_fetch(fetcher, kv, key_ttl, |ctx| async move { … }) // the key Ojak signs with
+.signed_fetch(
+    SignedFetch::new(fetcher, kv)
+        .key_ttl(Duration::from_secs(600)) // an hour, unless given
+        .key(|ctx: Context<App>| async move { … }), // the key Ojak signs with
+)
 ~~~~
 
 with the fetcher, a key-value store, how long a key is kept, and the key Ojak
-signs its own key fetches with, for peers in secure mode. `.fetcher_for`
-picks a fetcher per tenant, `.kv_for` a key-value store per tenant,
-`.known_key` offers keys the application already
-holds before any are fetched, and `.key_fetched` sees each actor document a
-key was fetched from.
+signs its own key fetches with, for peers in secure mode. `SignedFetch` has
+the rest too: `.fetcher_for` picks a fetcher per tenant, `.kv_for` a key-value
+store per tenant, `.known_key` offers keys the application already holds
+before any are fetched, and `.key_fetched` sees each actor document a key was
+fetched from.
 
 `ctx.signer()` runs the checks of [the inbox](./inbox.md) that apply to a GET:
 the signature's shape, host and age, then the key, from the application, the

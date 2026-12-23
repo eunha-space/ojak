@@ -19,7 +19,7 @@ use axum::routing::get;
 use ojak::client::{Client, ClientConfig, RequestError};
 use ojak::federation::{
     ActorKind, Collection, CollectionKind, Context, Federation, Forward, Found, Handled,
-    InboxWorker, MAX_INBOX_BODY, ObjectKind, Page, Received,
+    InboxWorker, MAX_INBOX_BODY, ObjectKind, Page, Received, SignedFetch,
 };
 use ojak::fetch::{FetchError, Fetcher};
 use ojak::kv::MemoryKvStore;
@@ -30,7 +30,6 @@ use ojak::sig::signature::{PrivateKey, sign_request_with_key};
 use ojak_vocab::generated::Create;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use url::Url;
 
 const PRIVATE_KEY: &str = include_str!("../src/testing/rfc9421_test_key_rsa.pem");
@@ -148,7 +147,7 @@ fn federation(
             ActorKind::new("person"),
             "/ap/users/{user_id}",
             |_, id: String| async move {
-                Ok::<_, String>(Found::Found(
+                Ok(Found::Found(
                     json!({"id": format!("https://{HOST}/ap/users/{id}")}),
                 ))
             },
@@ -156,28 +155,26 @@ fn federation(
         .object(
             ObjectKind::new("post"),
             "/ap/posts/{post_id}",
-            |_, _| async { Ok::<_, String>(Found::NotFound) },
+            |_, _| async { Ok(Found::NotFound) },
         )
         .collection(
             CollectionKind::new("followers"),
             "/ap/users/{user_id}/followers",
-            Collection::new(|_, _, _| async { Ok::<_, String>(None::<Page>) }),
+            Collection::new(|_, _, _| async { Ok(None::<Page>) }),
         )
         .inbox(ActorKind::new("person"), "/ap/users/{user_id}/inbox")
         .shared_inbox("/ap/inbox")
-        .signed_fetch(
+        .signed_fetch(SignedFetch::new(
             Arc::new(Fetcher::new(client(), Scheme::DraftCavage)),
             MemoryKvStore::new(),
-            Duration::from_secs(3600),
-            |_| async { Ok::<_, String>(None) },
-        )
-        .on::<Create, _, _, _>(|ctx: Context<App>, received: Received<Create>| async move {
+        ))
+        .on::<Create, _, _>(|ctx: Context<App>, received: Received<Create>| async move {
             ctx.data().seen.lock().unwrap().push(received.document);
-            Ok::<_, String>(())
+            Ok(())
         })
         .forward(|ctx: Context<App>, forward| async move {
             ctx.data().forwarded.lock().unwrap().push(forward);
-            Ok::<_, String>(())
+            Ok(())
         })
         .on_error(move |error| errors.lock().unwrap().push(error.to_string()))
         .inbox_queue(|store: &App| store.queue.clone());

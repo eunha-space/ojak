@@ -9,11 +9,11 @@ use axum::response::Response;
 use ojak::client::{Client, ClientConfig};
 use ojak::federation::{
     ActorKind, ActorRef, Collection, CollectionKind, Context, Error, Federation, Found, Page,
-    PublicKey,
+    PublicKey, SignedFetch,
 };
 use ojak::fetch::Fetcher;
 use ojak::kv::MemoryKvStore;
-use ojak::sig::{PrivateKey, Scheme, SenderKey, signature::generate_rsa_keypair};
+use ojak::sig::{RsaKeyPair, Scheme, SenderKey};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -62,14 +62,10 @@ pub async fn run(
     };
     let mut key_id = origin.join(ACTOR)?;
     key_id.set_fragment(Some("main-key"));
-    let (private_key, public_key) =
-        generate_rsa_keypair(&mut rand_core::UnwrapErr(getrandom::SysRng))?;
+    let pair = RsaKeyPair::generate(&mut rand_core::UnwrapErr(getrandom::SysRng))?;
     let identity = Arc::new(Identity {
-        key: SenderKey {
-            key_id: key_id.to_string(),
-            private_key: Arc::new(PrivateKey::from_pem(&private_key)?),
-        },
-        public_key,
+        key: SenderKey::from_pem(key_id, &pair.private_pem)?,
+        public_key: pair.public_pem,
     });
     let history = History::default();
     let client = Client::new(ClientConfig::default())?;
@@ -116,59 +112,53 @@ fn router(
     client: Client,
 ) -> Result<Router> {
     let fetcher = Arc::new(Fetcher::new(client, Scheme::DraftCavage));
-    let federation =
-        Federation::builder()
-            .origin(origin)
-            .actor(KIND, ACTOR, actor)
-            .handle(|_: Context<Data>, username: String| async move {
-                Ok::<_, Error>((username == USERNAME).then(|| ActorRef::new(KIND, "")))
-            })
-            .key_pairs(|ctx: Context<Data>, _: ActorRef| async move {
-                Ok::<_, Error>(vec![PublicKey::Rsa {
-                    id: ctx.data().identity.key.key_id.clone(),
-                    pem: ctx.data().identity.public_key.clone(),
-                }])
-            })
-            .collection(
-                ojak::federation::CollectionKind::new("outbox"),
-                OUTBOX,
-                Collection::new(|_: Context<Data>, _, _| async {
-                    Ok::<_, Error>(Some(Page::default()))
-                })
-                .count(|_, _| async { Ok::<_, Error>(Some(0)) }),
-            )
-            .inbox(KIND, INBOX)
-            .signed_fetch(
-                fetcher,
-                MemoryKvStore::new(),
-                Duration::from_secs(15 * 60),
-                |ctx: Context<Data>| async move {
-                    Ok::<_, Error>(Some(ctx.data().identity.key.clone()))
-                },
-            )
-            .on_any(|ctx: Context<Data>, received| async move {
-                record(
-                    &ctx,
-                    json!({
-                        "type": activity_type(&received.document),
-                        "sender": display_url(received.sender),
-                        "authentication": format!("{:?}", received.vouched_by),
-                        "outcome": "received",
-                    }),
-                );
-                Ok::<_, Error>(())
-            })
-            .on_unverified(|ctx: Context<Data>, document| async move {
-                record(
-                    &ctx,
-                    json!({
-                        "type": activity_type(&document),
-                        "authentication": "unverified",
-                        "outcome": "not dispatched",
-                    }),
-                );
-            })
-            .build()?;
+    let federation = Federation::builder()
+        .origin(origin)
+        .actor(KIND, ACTOR, actor)
+        .handle(|_: Context<Data>, username: String| async move {
+            Ok((username == USERNAME).then(|| ActorRef::new(KIND, "")))
+        })
+        .key_pairs(|ctx: Context<Data>, _: ActorRef| async move {
+            Ok(vec![PublicKey::Rsa {
+                id: ctx.data().identity.key.key_id.clone(),
+                pem: ctx.data().identity.public_key.clone(),
+            }])
+        })
+        .collection(
+            ojak::federation::CollectionKind::new("outbox"),
+            OUTBOX,
+            Collection::new(|_: Context<Data>, _, _| async { Ok(Some(Page::default())) })
+                .count(|_, _| async { Ok(Some(0)) }),
+        )
+        .inbox(KIND, INBOX)
+        .signed_fetch(
+            SignedFetch::new(fetcher, MemoryKvStore::new())
+                .key_ttl(Duration::from_secs(15 * 60))
+                .key(|ctx: Context<Data>| async move { Ok(Some(ctx.data().identity.key.clone())) }),
+        )
+        .on_any(|ctx: Context<Data>, received| async move {
+            record(
+                &ctx,
+                json!({
+                    "type": activity_type(&received.document),
+                    "sender": display_url(received.sender),
+                    "authentication": format!("{:?}", received.vouched_by),
+                    "outcome": "received",
+                }),
+            );
+            Ok(())
+        })
+        .on_unverified(|ctx: Context<Data>, document| async move {
+            record(
+                &ctx,
+                json!({
+                    "type": activity_type(&document),
+                    "authentication": "unverified",
+                    "outcome": "not dispatched",
+                }),
+            );
+        })
+        .build()?;
 
     let app = ojak_axum::wrap(Router::new(), federation, move |parts| {
         Some(Data {
@@ -251,10 +241,8 @@ mod tests {
     async fn discovers_the_actor_and_reports_signed_and_unsigned_deliveries() {
         let origin = Url::parse("https://trial.example").unwrap();
         let identity = Arc::new(Identity {
-            key: SenderKey {
-                key_id: "https://trial.example/actor#main-key".into(),
-                private_key: Arc::new(PrivateKey::from_pem(PRIVATE_KEY_PEM).unwrap()),
-            },
+            key: SenderKey::from_pem("https://trial.example/actor#main-key", PRIVATE_KEY_PEM)
+                .unwrap(),
             public_key: PUBLIC_KEY_PEM.into(),
         });
         let history = History::default();

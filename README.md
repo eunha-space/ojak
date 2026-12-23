@@ -27,7 +27,7 @@ change takes a new minor version.  It is on [crates.io]:
 
 ~~~~ toml
 [dependencies]
-ojak = "0.1"
+ojak = "0.2"
 ~~~~
 
 What does no I/O is kept apart from what does.  The vocabulary and JSON-LD

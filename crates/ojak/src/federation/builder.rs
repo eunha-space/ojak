@@ -3,12 +3,25 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// Register `value` in `slot` as what `method` sets, which can be only one
+/// thing: a second would silently replace the first.
+fn set<T>(slot: &mut Option<T>, errors: &mut Vec<String>, method: &str, value: T) {
+    if slot.replace(value).is_some() {
+        errors.push(format!("{method} is given twice"));
+    }
+}
+
 impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// Serve every request in `origin`'s URIs, whatever host it came to: for
     /// an application with one host.
     #[must_use]
     pub fn origin(mut self, origin: Url) -> Self {
-        self.origin = Some(OriginRule::Fixed(origin));
+        set(
+            &mut self.origin,
+            &mut self.errors,
+            "origin",
+            OriginRule::Fixed(origin),
+        );
         self
     }
 
@@ -20,7 +33,12 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
         mut self,
         origin: impl Fn(&str, &D) -> Option<Url> + Send + Sync + 'static,
     ) -> Self {
-        self.origin = Some(OriginRule::PerHost(Arc::new(origin)));
+        set(
+            &mut self.origin,
+            &mut self.errors,
+            "origin",
+            OriginRule::PerHost(Arc::new(origin)),
+        );
         self
     }
 
@@ -40,11 +58,10 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// Serve actors of `kind` at `template`, whose one expression, if it has
     /// one, is the actor's identifier.
     #[must_use]
-    pub fn actor<F, Fut, E>(mut self, kind: ActorKind, template: &str, load: F) -> Self
+    pub fn actor<F, Fut>(mut self, kind: ActorKind, template: &str, load: F) -> Self
     where
         F: Fn(Context<D>, String) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Found<Value>, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Found<Value>, Error>> + Send + 'static,
     {
         let load = boxed(move |(context, identifier)| load(context, identifier));
         self.add(
@@ -60,11 +77,10 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// Serve objects of `kind` at `template`, whose expressions the
     /// dispatcher receives by name.
     #[must_use]
-    pub fn object<F, Fut, E>(mut self, kind: ObjectKind, template: &str, load: F) -> Self
+    pub fn object<F, Fut>(mut self, kind: ObjectKind, template: &str, load: F) -> Self
     where
         F: Fn(Context<D>, Values) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Found<Value>, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Found<Value>, Error>> + Send + 'static,
     {
         let load = boxed(move |(context, values)| load(context, values));
         self.add(
@@ -120,28 +136,22 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// It receives the verified signer of the request, if it was signed and
     /// signed fetches are configured. A request it refuses is 401.
     #[must_use]
-    pub fn authorize<K, F, Fut, E>(self, kind: K, authorize: F) -> Self
+    pub fn authorize<K, F, Fut>(self, kind: K, authorize: F) -> Self
     where
         K: Kind,
         F: Fn(Context<D>, Values, Option<Url>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<bool, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<bool, Error>> + Send + 'static,
     {
         let authorize = Arc::new(authorize);
         self.guard(kind, move |context: Context<D>, values| {
             let authorize = authorize.clone();
             async move {
                 let signer = context.signer().await;
-                Ok::<_, Error>(
-                    if authorize(context, values, signer)
-                        .await
-                        .map_err(Into::into)?
-                    {
-                        Access::Allow
-                    } else {
-                        Access::Unauthorized
-                    },
-                )
+                Ok(if authorize(context, values, signer).await? {
+                    Access::Allow
+                } else {
+                    Access::Unauthorized
+                })
             }
         })
     }
@@ -153,12 +163,11 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// needs to know who signed, so a guard that lets everyone through costs
     /// no signature check, nor a key fetched to make one.
     #[must_use]
-    pub fn guard<K, F, Fut, E>(mut self, kind: K, guard: F) -> Self
+    pub fn guard<K, F, Fut>(mut self, kind: K, guard: F) -> Self
     where
         K: Kind,
         F: Fn(Context<D>, Values) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Access, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Access, Error>> + Send + 'static,
     {
         let guard = boxed(move |(context, values)| guard(context, values));
         self.authorize.push((
@@ -171,43 +180,53 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
 
     /// Where actors' public keys come from, read by [`Context::actor_keys`].
     #[must_use]
-    pub fn key_pairs<F, Fut, E>(mut self, keys: F) -> Self
+    pub fn key_pairs<F, Fut>(mut self, keys: F) -> Self
     where
         F: Fn(Context<D>, ActorRef) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Vec<PublicKey>, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Vec<PublicKey>, Error>> + Send + 'static,
     {
         let keys = boxed(move |(context, actor)| keys(context, actor));
-        self.key_pairs = Some(Arc::new(move |context, actor| keys((context, actor))));
+        set(
+            &mut self.key_pairs,
+            &mut self.errors,
+            "key_pairs",
+            Arc::new(move |context, actor| keys((context, actor))),
+        );
         self
     }
 
     /// Which actor a WebFinger handle's username names.
     #[must_use]
-    pub fn handle<F, Fut, E>(mut self, lookup: F) -> Self
+    pub fn handle<F, Fut>(mut self, lookup: F) -> Self
     where
         F: Fn(Context<D>, String) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<ActorRef>, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Option<ActorRef>, Error>> + Send + 'static,
     {
         let lookup = boxed(move |(context, username)| lookup(context, username));
-        self.handle = Some(Arc::new(move |context, username| {
-            lookup((context, username))
-        }));
+        set(
+            &mut self.handle,
+            &mut self.errors,
+            "handle",
+            Arc::new(move |context, username| lookup((context, username))),
+        );
         self
     }
 
     /// Which actor another URL of ours, such as a profile page, names, for
     /// WebFinger.
     #[must_use]
-    pub fn map_alias<F, Fut, E>(mut self, lookup: F) -> Self
+    pub fn map_alias<F, Fut>(mut self, lookup: F) -> Self
     where
         F: Fn(Context<D>, Url) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<ActorRef>, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Option<ActorRef>, Error>> + Send + 'static,
     {
         let lookup = boxed(move |(context, url)| lookup(context, url));
-        self.map_alias = Some(Arc::new(move |context, url| lookup((context, url))));
+        set(
+            &mut self.map_alias,
+            &mut self.errors,
+            "map_alias",
+            Arc::new(move |context, url| lookup((context, url))),
+        );
         self
     }
 
@@ -218,7 +237,12 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
         mut self,
         links: impl Fn(&Context<D>, &ActorRef, &Value) -> Vec<Value> + Send + Sync + 'static,
     ) -> Self {
-        self.webfinger_links = Some(Arc::new(links));
+        set(
+            &mut self.webfinger_links,
+            &mut self.errors,
+            "webfinger_links",
+            Arc::new(links),
+        );
         self
     }
 
@@ -235,145 +259,41 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
         mut self,
         host: impl Fn(&Context<D>) -> Option<String> + Send + Sync + 'static,
     ) -> Self {
-        self.handle_host = Some(Arc::new(host));
+        set(
+            &mut self.handle_host,
+            &mut self.errors,
+            "handle_host",
+            Arc::new(host),
+        );
         self
     }
 
     /// Serve NodeInfo, 2.0 and 2.1, from `nodeinfo`.
     #[must_use]
-    pub fn nodeinfo<F, Fut, E>(mut self, nodeinfo: F) -> Self
+    pub fn nodeinfo<F, Fut>(mut self, nodeinfo: F) -> Self
     where
         F: Fn(Context<D>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<NodeInfo, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<NodeInfo, Error>> + Send + 'static,
     {
-        self.nodeinfo = Some(boxed(nodeinfo));
+        set(
+            &mut self.nodeinfo,
+            &mut self.errors,
+            "nodeinfo",
+            boxed(nodeinfo),
+        );
         self
     }
 
-    /// Verify signed GETs, for [`Context::signer`] and `authorize`: keys are
-    /// fetched with `fetcher`, signed with the key `key` returns when there is
-    /// one, and kept in `kv` for `key_ttl`.
+    /// Verify signed requests, for [`Context::signer`], `authorize` and
+    /// every inbox, with senders' keys fetched and kept as `keys` says.
     #[must_use]
-    pub fn signed_fetch<K, F, Fut, E>(
-        mut self,
-        fetcher: Arc<Fetcher>,
-        kv: K,
-        key_ttl: Duration,
-        key: F,
-    ) -> Self
-    where
-        K: KvStore,
-        F: Fn(Context<D>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<crate::sig::SenderKey>, E>> + Send + 'static,
-        E: Into<Error>,
-    {
-        self.signed_fetch = Some(signer::SignedFetch {
-            fetcher,
-            kv: Arc::new(kv),
-            key_ttl,
-            key_fetches: signer::KeyFetches::new(signer::MAX_FRUITLESS_KEY_FETCHES),
-            key: boxed(key),
-            fetcher_for: None,
-            kv_for: None,
-            known_key: None,
-            key_fetched: None,
-        });
-        self
-    }
-
-    /// Let `max` fetches a minute from one host for a sender's key come to
-    /// nothing, rather than
-    /// [`MAX_FRUITLESS_KEY_FETCHES`]. A sender on it whose
-    /// key is not held is then answered 503, to try again, until the minute is
-    /// over: anyone can name any number of keys on a server, and each is a
-    /// fetch from it. A fetch that finds the key a request was signed with does
-    /// not count. Call after `signed_fetch`.
-    ///
-    /// The count is this process's, for this federation, whichever instance it
-    /// serves.
-    #[must_use]
-    pub fn max_fruitless_key_fetches(mut self, max: u32) -> Self {
-        match &mut self.signed_fetch {
-            Some(settings) => settings.key_fetches.max = max,
-            None => self
-                .errors
-                .push("max_fruitless_key_fetches before signed_fetch".into()),
-        }
-        self
-    }
-
-    /// The fetcher for a request's data, in place of the one given to
-    /// [`Builder::signed_fetch`]: an application serving several instances
-    /// fetches with each one's own. Call after `signed_fetch`.
-    #[must_use]
-    pub fn fetcher_for(
-        mut self,
-        fetcher: impl Fn(&D) -> Arc<Fetcher> + Send + Sync + 'static,
-    ) -> Self {
-        match &mut self.signed_fetch {
-            Some(settings) => settings.fetcher_for = Some(Arc::new(fetcher)),
-            None => self.errors.push("fetcher_for before signed_fetch".into()),
-        }
-        self
-    }
-
-    /// The key-value store for a request's data, in place of the one given
-    /// to [`Builder::signed_fetch`]: an application serving several
-    /// instances keeps each one's cached keys and the activities it has seen
-    /// in that instance's own store, such as its own namespace of a shared
-    /// Redis. Call after `signed_fetch`.
-    #[must_use]
-    pub fn kv_for<K: KvStore>(mut self, kv: impl Fn(&D) -> Arc<K> + Send + Sync + 'static) -> Self {
-        match &mut self.signed_fetch {
-            Some(settings) => {
-                settings.kv_for = Some(Arc::new(move |data: &D| -> Arc<dyn DynKv> { kv(data) }));
-            }
-            None => self.errors.push("kv_for before signed_fetch".into()),
-        }
-        self
-    }
-
-    /// A key the application already holds for a key ID, tried before the
-    /// key-value store and a fetch: an application that stores remote
-    /// actors' keys, as Mastodon's schema does, need not fetch them again. A
-    /// key that does not verify is fetched fresh. Call after `signed_fetch`.
-    #[must_use]
-    pub fn known_key<F, Fut, E>(mut self, known: F) -> Self
-    where
-        F: Fn(Context<D>, String) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<KnownKey>, E>> + Send + 'static,
-        E: Into<Error>,
-    {
-        let known = boxed(move |(context, key_id)| known(context, key_id));
-        match &mut self.signed_fetch {
-            Some(settings) => {
-                settings.known_key =
-                    Some(Arc::new(move |context, key_id| known((context, key_id))));
-            }
-            None => self.errors.push("known_key before signed_fetch".into()),
-        }
-        self
-    }
-
-    /// See the document of an actor Ojak fetched for its key, once the key
-    /// has verified a request: an application that stores actors stores this
-    /// one, so a new actor's first activity does not fetch it twice. Call
-    /// after `signed_fetch`.
-    #[must_use]
-    pub fn key_fetched<F, Fut>(mut self, hook: F) -> Self
-    where
-        F: Fn(Context<D>, Value) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = ()> + Send + 'static,
-    {
-        match &mut self.signed_fetch {
-            Some(settings) => {
-                settings.key_fetched = Some(Arc::new(move |context, document| {
-                    Box::pin(hook(context, document))
-                }));
-            }
-            None => self.errors.push("key_fetched before signed_fetch".into()),
-        }
+    pub fn signed_fetch(mut self, keys: SignedFetch<D>) -> Self {
+        set(
+            &mut self.signed_fetch,
+            &mut self.errors,
+            "signed_fetch",
+            keys,
+        );
         self
     }
 
@@ -381,16 +301,20 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// read as whatever it is: for an application with a dispatcher of its
     /// own, which reads [`Received::vouched`].
     #[must_use]
-    pub fn on_any<F, Fut, E>(mut self, listen: F) -> Self
+    pub fn on_any<F, Fut>(mut self, listen: F) -> Self
     where
         F: Fn(Context<D>, Received<ojak_vocab::generated::AnyObject>) -> Fut
             + Send
             + Sync
             + 'static,
-        Fut: Future<Output = Result<(), E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<(), Error>> + Send + 'static,
     {
-        self.fallback_listener = Some(inbox::any_listener(listen));
+        set(
+            &mut self.fallback_listener,
+            &mut self.errors,
+            "on_any",
+            inbox::any_listener(listen),
+        );
         self
     }
 
@@ -407,7 +331,12 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// Receive activities at `path`, the shared inbox.
     #[must_use]
     pub fn shared_inbox(mut self, path: &str) -> Self {
-        self.shared_inbox = Some(path.to_owned());
+        set(
+            &mut self.shared_inbox,
+            &mut self.errors,
+            "shared_inbox",
+            path.to_owned(),
+        );
         self
     }
 
@@ -415,7 +344,7 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// sender Ojak has authenticated. Types with no listener are accepted
     /// and dropped.
     #[must_use]
-    pub fn on<T, F, Fut, E>(mut self, listen: F) -> Self
+    pub fn on<T, F, Fut>(mut self, listen: F) -> Self
     where
         T: ojak_vocab::json::Typed
             + ojak_vocab::json::FromJson
@@ -423,8 +352,7 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
             + Send
             + 'static,
         F: Fn(Context<D>, Received<T>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<(), Error>> + Send + 'static,
     {
         if self
             .listeners
@@ -516,14 +444,18 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// as one that does not verify, and a GET's signing is
     /// [`Signing::Blocked`].
     #[must_use]
-    pub fn blocked<F, Fut, E>(mut self, blocked: F) -> Self
+    pub fn blocked<F, Fut>(mut self, blocked: F) -> Self
     where
         F: Fn(Context<D>, String) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<bool, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<bool, Error>> + Send + 'static,
     {
         let blocked = boxed(move |(context, host)| blocked(context, host));
-        self.blocked = Some(Arc::new(move |context, host| blocked((context, host))));
+        set(
+            &mut self.blocked,
+            &mut self.errors,
+            "blocked",
+            Arc::new(move |context, host| blocked((context, host))),
+        );
         self
     }
 
@@ -538,17 +470,21 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// activity is then read over the same contexts, so that what it is
     /// taken to say is what was signed.
     #[must_use]
-    pub fn remote_contexts<F, Fut, E>(mut self, limits: crate::contexts::Limits, load: F) -> Self
+    pub fn remote_contexts<F, Fut>(mut self, limits: crate::contexts::Limits, load: F) -> Self
     where
         F: Fn(Context<D>, String) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<String, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<String, Error>> + Send + 'static,
     {
         let load = boxed(move |(context, iri)| load(context, iri));
-        self.remote_contexts = Some(RemoteContexts {
-            limits,
-            load: Arc::new(move |context, iri| load((context, iri))),
-        });
+        set(
+            &mut self.remote_contexts,
+            &mut self.errors,
+            "remote_contexts",
+            RemoteContexts {
+                limits,
+                load: Arc::new(move |context, iri| load((context, iri))),
+            },
+        );
         self
     }
 
@@ -556,16 +492,18 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// Ojak checks the actor dispatcher. Supply a lightweight lookup when
     /// rendering an actor is expensive or has side effects.
     #[must_use]
-    pub fn inbox_recipient<F, Fut, E>(mut self, lookup: F) -> Self
+    pub fn inbox_recipient<F, Fut>(mut self, lookup: F) -> Self
     where
         F: Fn(Context<D>, ActorRef) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<bool, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<bool, Error>> + Send + 'static,
     {
-        self.inbox_recipient = Some(Arc::new(move |context, actor| {
-            let lookup = lookup(context, actor);
-            Box::pin(async move { lookup.await.map_err(Into::into) })
-        }));
+        let lookup = boxed(move |(context, actor)| lookup(context, actor));
+        set(
+            &mut self.inbox_recipient,
+            &mut self.errors,
+            "inbox_recipient",
+            Arc::new(move |context, actor| lookup((context, actor))),
+        );
         self
     }
 
@@ -575,7 +513,12 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
         mut self,
         observer: impl Fn(&D, InboxReport) + Send + Sync + 'static,
     ) -> Self {
-        self.inbox_observer = Some(Arc::new(observer));
+        set(
+            &mut self.inbox_observer,
+            &mut self.errors,
+            "observe_inbox",
+            Arc::new(observer),
+        );
         self
     }
 
@@ -588,9 +531,12 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
         F: Fn(Context<D>, Value) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.on_unverified = Some(Arc::new(move |context, document| {
-            Box::pin(hook(context, document))
-        }));
+        set(
+            &mut self.on_unverified,
+            &mut self.errors,
+            "on_unverified",
+            Arc::new(move |context, document| Box::pin(hook(context, document))),
+        );
         self
     }
 
@@ -603,7 +549,12 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
         mut self,
         queue: impl Fn(&D) -> Option<crate::queue::SharedQueue> + Send + Sync + 'static,
     ) -> Self {
-        self.inbox_queue = Some(Arc::new(queue));
+        set(
+            &mut self.inbox_queue,
+            &mut self.errors,
+            "inbox_queue",
+            Arc::new(queue),
+        );
         self
     }
 
@@ -620,14 +571,18 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// `Found::Gone` serves an unsigned one, which says the object is gone
     /// but that nobody can take for its owner's word.
     #[must_use]
-    pub fn gateway<F, Fut, E>(mut self, load: F) -> Self
+    pub fn gateway<F, Fut>(mut self, load: F) -> Self
     where
         F: Fn(Context<D>, ApUri) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Found<Value>, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Found<Value>, Error>> + Send + 'static,
     {
         let load = boxed(move |(context, uri)| load(context, uri));
-        self.gateway = Some(Arc::new(move |context, uri| load((context, uri))));
+        set(
+            &mut self.gateway,
+            &mut self.errors,
+            "gateway",
+            Arc::new(move |context, uri| load((context, uri))),
+        );
         self
     }
 
@@ -638,14 +593,18 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// `on_error` and answered 500. Anyone who knows a digest can fetch what
     /// it names: media with an audience is the application's to refuse.
     #[must_use]
-    pub fn gateway_media<F, Fut, E>(mut self, load: F) -> Self
+    pub fn gateway_media<F, Fut>(mut self, load: F) -> Self
     where
         F: Fn(Context<D>, Hashlink) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<Media>, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Option<Media>, Error>> + Send + 'static,
     {
         let load = boxed(move |(context, hashlink)| load(context, hashlink));
-        self.gateway_media = Some(Arc::new(move |context, hashlink| load((context, hashlink))));
+        set(
+            &mut self.gateway_media,
+            &mut self.errors,
+            "gateway_media",
+            Arc::new(move |context, hashlink| load((context, hashlink))),
+        );
         self
     }
 
@@ -655,14 +614,18 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// the gateways that actor lists, which what arrives is forwarded to.
     /// An inbox it maps to `None` is answered 404.
     #[must_use]
-    pub fn gateway_inbox<F, Fut, E>(mut self, inbox_for: F) -> Self
+    pub fn gateway_inbox<F, Fut>(mut self, inbox_for: F) -> Self
     where
         F: Fn(Context<D>, ApUri) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<GatewayInbox>, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Option<GatewayInbox>, Error>> + Send + 'static,
     {
         let inbox_for = boxed(move |(context, uri)| inbox_for(context, uri));
-        self.gateway_inbox = Some(Arc::new(move |context, uri| inbox_for((context, uri))));
+        set(
+            &mut self.gateway_inbox,
+            &mut self.errors,
+            "gateway_inbox",
+            Arc::new(move |context, uri| inbox_for((context, uri))),
+        );
         self
     }
 
@@ -680,23 +643,30 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// Mastodon forwards a reply to one collection, the followers of the
     /// author of the post it replies to.
     #[must_use]
-    pub fn forward<F, Fut, E>(mut self, forward: F) -> Self
+    pub fn forward<F, Fut>(mut self, forward: F) -> Self
     where
         F: Fn(Context<D>, Forward) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<(), Error>> + Send + 'static,
     {
         let forward = boxed(move |(context, activity)| forward(context, activity));
-        self.forward = Some(Arc::new(move |context, activity| {
-            forward((context, activity))
-        }));
+        set(
+            &mut self.forward,
+            &mut self.errors,
+            "forward",
+            Arc::new(move |context, activity| forward((context, activity))),
+        );
         self
     }
 
     /// See every error a dispatcher returns, which is otherwise a bare 500.
     #[must_use]
     pub fn on_error(mut self, report: impl Fn(&Error) + Send + Sync + 'static) -> Self {
-        self.on_error = Some(Arc::new(report));
+        set(
+            &mut self.on_error,
+            &mut self.errors,
+            "on_error",
+            Arc::new(report),
+        );
         self
     }
 
@@ -707,7 +677,8 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
     /// When there is no origin, a template is malformed, two templates could
     /// match one path, a template claims a path Ojak serves itself, two
     /// dispatchers share a kind, an actor or collection template has more
-    /// than one expression, or `authorize` names no kind.
+    /// than one expression, `authorize` names no kind, or what there can be
+    /// only one of, such as `handle` or the guard of a kind, is given twice.
     pub fn build(mut self) -> Result<Federation<D>, BuildError> {
         let mut errors = std::mem::take(&mut self.errors);
         let origin = self.origin.take();
@@ -882,7 +853,13 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
         if !inbox_templates.is_empty() && self.signed_fetch.is_none() {
             errors.push("an inbox needs signed_fetch, to fetch and cache senders' keys".into());
         }
-        for (kind, noun, authorize) in std::mem::take(&mut self.authorize) {
+        let guards = std::mem::take(&mut self.authorize);
+        for (n, (kind, noun, _)) in guards.iter().enumerate() {
+            if guards[..n].iter().any(|(k, m, _)| k == kind && m == noun) {
+                errors.push(format!("two guards for the {noun} of kind {kind:?}"));
+            }
+        }
+        for (kind, noun, authorize) in guards {
             let mut found = false;
             for entry in self
                 .entries

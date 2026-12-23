@@ -15,7 +15,7 @@
 //! ([`webfinger`]).
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
-#![warn(missing_docs)]
+#![warn(missing_debug_implementations, missing_docs)]
 
 extern crate alloc;
 
@@ -33,9 +33,15 @@ pub mod origin;
 pub mod portable;
 pub mod queue;
 pub mod synchronization;
+/// `http`, whose requests and responses [`federation::Federation`] handles.
+pub use http;
 pub use ojak_jsonld as jsonld;
 pub use ojak_sig as sig;
 pub use ojak_vocab as vocab;
+/// `serde_json`, whose [`Value`](serde_json::Value) documents are.
+pub use serde_json;
+/// `url`, whose [`Url`](url::Url) IRIs that are fetched or served are.
+pub use url;
 mod template;
 #[cfg(feature = "testing")]
 pub mod testing;

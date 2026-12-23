@@ -12,13 +12,13 @@ use ojak::client::{Client, ClientConfig};
 use ojak::deliverer::{Deliverer, DelivererConfig, PortableInbox, SenderKeys};
 use ojak::federation::{
     ActorRef, Context, Federation, Forward, ForwardTo, Found, GatewayInbox, Handled, PORTABLE_JSON,
-    Received,
+    Received, SignedFetch,
 };
-use ojak::fetch::{FetchError, Fetcher};
+use ojak::fetch::{FetchError, Fetcher, GatewayFailure};
 use ojak::kv::MemoryKvStore;
 use ojak::portable::ApUri;
 use ojak::portable::{Ed25519Signer, Hashlink, Media, ProofSigner};
-use ojak::queue::{MemoryQueue, QueueError, RetryPolicy};
+use ojak::queue::{MemoryQueue, RetryPolicy};
 use ojak::sig::signature::{PrivateKey, sign_request_with_key};
 use ojak::sig::{Scheme, SenderKey};
 use ojak_vocab::generated::{Delete, Follow};
@@ -232,7 +232,7 @@ struct Store {
 
 type App = Arc<Store>;
 
-fn record<T>(ctx: &Context<App>, received: &Received<T>) -> Result<(), String> {
+fn record<T>(ctx: &Context<App>, received: &Received<T>) -> Result<(), ojak::Error> {
     ctx.data()
         .seen
         .lock()
@@ -254,16 +254,14 @@ fn federation(alice: &Ed25519Signer) -> Federation<App> {
     Federation::builder()
         .origin(Url::parse(&format!("https://{HOST}")).unwrap())
         .shared_inbox("/ap/inbox")
-        .signed_fetch(
+        .signed_fetch(SignedFetch::new(
             Arc::new(Fetcher::new(client(), Scheme::DraftCavage)),
             MemoryKvStore::new(),
-            Duration::from_secs(3600),
-            |_| async { Ok::<_, String>(None) },
-        )
-        .on::<Follow, _, _, _>(|ctx, received| async move { record(&ctx, &received) })
-        .on::<Delete, _, _, _>(|ctx, received| async move { record(&ctx, &received) })
+        ))
+        .on::<Follow, _, _>(|ctx, received| async move { record(&ctx, &received) })
+        .on::<Delete, _, _>(|ctx, received| async move { record(&ctx, &received) })
         .gateway(|ctx: Context<App>, uri: ApUri| async move {
-            Ok::<_, String>(
+            Ok(
                 match ctx.data().objects.lock().unwrap().get(&uri.canonical()) {
                     Some(document) => Found::Found(document.clone()),
                     None => Found::NotFound,
@@ -271,28 +269,23 @@ fn federation(alice: &Ed25519Signer) -> Federation<App> {
             )
         })
         .gateway_media(|ctx: Context<App>, hashlink: Hashlink| async move {
-            Ok::<_, String>(ctx.data().media.lock().unwrap().get(&hashlink).cloned())
+            Ok(ctx.data().media.lock().unwrap().get(&hashlink).cloned())
         })
         .gateway_inbox(move |_, uri: ApUri| {
             let hosted = uri == inbox;
             async move {
-                Ok::<_, String>(hosted.then(|| {
-                    GatewayInbox {
-                        recipient: ActorRef::new(
-                            ojak::federation::ActorKind::new("person"),
-                            "alice",
-                        ),
-                        gateways: ALICE_GATEWAYS
-                            .iter()
-                            .map(|g| Url::parse(g).unwrap())
-                            .collect(),
-                    }
+                Ok(hosted.then(|| GatewayInbox {
+                    recipient: ActorRef::new(ojak::federation::ActorKind::new("person"), "alice"),
+                    gateways: ALICE_GATEWAYS
+                        .iter()
+                        .map(|g| Url::parse(g).unwrap())
+                        .collect(),
                 }))
             }
         })
         .forward(|ctx: Context<App>, forward| async move {
             ctx.data().forwarded.lock().unwrap().push(forward);
-            Ok::<_, String>(())
+            Ok(())
         })
         .build()
         .unwrap()
@@ -886,13 +879,14 @@ async fn no_more_than_a_few_gateways_are_asked() {
         panic!("nothing is there");
     };
     assert_eq!(tried.len(), ojak::portable::MAX_GATEWAYS + 1);
-    assert!(tried.last().unwrap().1.contains("too many"));
+    let last = &tried.last().unwrap().reason;
+    assert!(matches!(last, GatewayFailure::TooMany), "{last}");
 }
 
 struct Keys;
 
 impl SenderKeys for Keys {
-    async fn key(&self, _: &str) -> Result<Option<SenderKey>, QueueError> {
+    async fn key(&self, _: &str) -> Result<Option<SenderKey>, ojak::Error> {
         Ok(Some(SenderKey {
             key_id: format!("https://{HOST}/actor#main-key"),
             private_key: Arc::new(PrivateKey::from_pem(PRIVATE_KEY).unwrap()),

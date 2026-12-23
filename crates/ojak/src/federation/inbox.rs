@@ -189,25 +189,23 @@ pub const MAX_FORWARDED_COLLECTIONS: usize = 2;
 const FORWARDED_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Wrap a typed listener for the registry.
-pub(super) fn listener<D, T, F, Fut, E>(listen: F) -> ListenerFn<D>
+pub(super) fn listener<D, T, F, Fut>(listen: F) -> ListenerFn<D>
 where
     D: Clone + Send + Sync + 'static,
     T: Typed + FromJson + ToJson + Send + 'static,
     F: Fn(Context<D>, Received<T>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), E>> + Send + 'static,
-    E: Into<Error>,
+    Fut: Future<Output = Result<(), Error>> + Send + 'static,
 {
     reading(T::TYPE, listen)
 }
 
 /// A listener reading its activity into `T`, named `name` when it cannot.
-fn reading<D, T, F, Fut, E>(name: &'static str, listen: F) -> ListenerFn<D>
+fn reading<D, T, F, Fut>(name: &'static str, listen: F) -> ListenerFn<D>
 where
     D: Clone + Send + Sync + 'static,
     T: FromJson + ToJson + Send + 'static,
     F: Fn(Context<D>, Received<T>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), E>> + Send + 'static,
-    E: Into<Error>,
+    Fut: Future<Output = Result<(), Error>> + Send + 'static,
 {
     Arc::new(move |context: Context<D>, incoming: Incoming| {
         let activity = match T::from_json(&incoming.normalized) {
@@ -232,17 +230,16 @@ where
             lost,
         };
         let future = listen(context, received);
-        Box::pin(async move { future.await.map_err(Into::into) })
+        Box::pin(future)
     })
 }
 
 /// Wrap a listener for every type no typed listener takes.
-pub(super) fn any_listener<D, F, Fut, E>(listen: F) -> ListenerFn<D>
+pub(super) fn any_listener<D, F, Fut>(listen: F) -> ListenerFn<D>
 where
     D: Clone + Send + Sync + 'static,
     F: Fn(Context<D>, Received<ojak_vocab::generated::AnyObject>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), E>> + Send + 'static,
-    E: Into<Error>,
+    Fut: Future<Output = Result<(), Error>> + Send + 'static,
 {
     reading("known activity", listen)
 }
@@ -1451,6 +1448,14 @@ pub struct InboxWorker<D> {
     config: InboxWorkerConfig,
 }
 
+impl<D> std::fmt::Debug for InboxWorker<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InboxWorker")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<D: Clone + Send + Sync + 'static> InboxWorker<D> {
     /// A worker for the activities queued in `queue`, running listeners with
     /// `data`.
@@ -1477,6 +1482,9 @@ impl<D: Clone + Send + Sync + 'static> InboxWorker<D> {
     /// Each listener that finishes makes room for the next activity, so that
     /// a slow one holds up only its own slot, and what is claimed is run at
     /// once, with its whole lease ahead of it.
+    ///
+    /// A queue that fails is waited out and tried again, and each failure is
+    /// reported to the federation's [`on_error`](super::Builder::on_error).
     pub async fn run_until(&self, stop: impl Future<Output = ()>) {
         tokio::pin!(stop);
         let concurrency = self.config.concurrency.max(1);
@@ -1512,7 +1520,10 @@ impl<D: Clone + Send + Sync + 'static> InboxWorker<D> {
                                 running.push(self.process(job, claimed.at));
                             }
                         }
-                        Err(_) => pause = Some(Duration::from_secs(5)),
+                        Err(error) => {
+                            self.queue_failed(error);
+                            pause = Some(Duration::from_secs(5));
+                        }
                     }
                 }
                 Some(()) = running.next(), if !running.is_empty() => pause = None,
@@ -1528,7 +1539,10 @@ impl<D: Clone + Send + Sync + 'static> InboxWorker<D> {
         let at = Instant::now();
         let jobs = self.queue.claim(QUEUE, limit, self.config.lease).await?;
         let pause = if jobs.len() < limit {
-            let due = self.queue.next_due(QUEUE).await.ok().flatten();
+            let due = self.queue.next_due(QUEUE).await.unwrap_or_else(|error| {
+                self.queue_failed(error);
+                None
+            });
             let due = due.unwrap_or(self.config.idle_poll);
             // Never nothing: what is due and was not claimed is another
             // worker's to take, or waits behind a job it is ordered after.
@@ -1583,7 +1597,7 @@ impl<D: Clone + Send + Sync + 'static> InboxWorker<D> {
         };
         // A queue that cannot be written to leaves the job leased; it comes
         // back when the lease lapses.
-        let _ = match outcome {
+        let recorded = match outcome {
             Ok(()) => self.queue.complete(&job.id).await,
             Err(error) => {
                 let message = error.to_string();
@@ -1598,6 +1612,17 @@ impl<D: Clone + Send + Sync + 'static> InboxWorker<D> {
                 }
             }
         };
+        if let Err(error) = recorded {
+            self.queue_failed(error);
+        }
+    }
+
+    /// Tell the application that the queue failed, which the worker only
+    /// waits out.
+    fn queue_failed(&self, error: QueueError) {
+        if let Some(report) = &self.federation.inner.on_error {
+            report(&Error::new(error));
+        }
     }
 
     /// Tell the application of a failure no listener was left to report.

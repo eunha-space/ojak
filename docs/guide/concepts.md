@@ -105,7 +105,9 @@ let federation = Federation::builder()
     .key_pairs(load_key_pairs)
     .object(NOTE, "/ap/posts/{post_id}", load_note)
     .collection(FOLLOWERS, "/ap/users/{user_id}/followers", Collection::new(followers_page))
-    .signed_fetch(fetcher, PostgresKvStore::new(pool.clone()), key_ttl, instance_key)
+    .signed_fetch(
+        SignedFetch::new(fetcher, PostgresKvStore::new(pool.clone())).key(instance_key),
+    )
     .inbox(PERSON, "/ap/users/{user_id}/inbox")
     .shared_inbox("/ap/inbox")
     .inbox_queue(|state: &AppState| Some(state.inbox_queue.clone()))
@@ -116,8 +118,8 @@ let federation = Federation::builder()
 ~~~~
 
 A listener's activity type comes from its signature,
-`async fn on_follow(ctx: Context<AppState>, follow: Received<Follow>)`, and it
-may fail with its own error type: anything that converts into `ojak::Error`
+`async fn on_follow(ctx: Context<AppState>, follow: Received<Follow>)`.  It
+fails with `ojak::Error`, which `?` turns almost any error into
 (see “Errors are the application's” below).
 
 The key-value store comes with the signed-fetch settings, which the inbox
@@ -299,8 +301,8 @@ follows, replies, likes and unfollows through it.
 Errors are the application's
 ----------------------------
 
-Every callback fails with whatever error type the application uses, as long
-as it converts into `ojak::Error`.  Any `std::error::Error` does, and so do
+Every callback returns `Result<_, ojak::Error>`, and `?` turns whatever error
+type the application uses into one.  Any `std::error::Error` converts, and so do
 `anyhow::Error`, `String` and `&str`.  An application error type that is
 none of these gets a `From` impl of its own:
 
@@ -319,3 +321,20 @@ impl From<AppError> for ojak::Error {
 look into.  `permanent()` marks one that doing it again will not mend: the
 inbox does not ask for the activity again, and its worker fails the job
 instead of retrying it.
+
+Ojak's own errors say as much of themselves.  A `FetchError`, `ResolveError`
+or `DeliveryError` has `is_permanent()`, and becomes a permanent
+`ojak::Error` when it is one: a listener that fetches a post with `?` and
+gets a 404 is not run again for it, and one that gets a 503 is.  That holds
+for the error itself, not for one an error of yours was caused by, whose
+`From` impl can ask it.  `retryable()` undoes it, for a 404 that may pass:
+
+~~~~ rust
+let post = fetcher.document(&url, None).await
+    .map_err(|error| ojak::Error::from(error).retryable())?;
+~~~~
+
+What Ojak cannot return to anyone it hands to `on_error`, of the
+`Federation` and of the `Deliverer`: a dispatcher that failed, and a queue
+the workers could not read or write, which they wait out.  Without it a
+database that is away looks like a server nobody writes to.

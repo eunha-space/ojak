@@ -30,9 +30,8 @@ pub use inbox::{
 };
 pub use kinds::{ActorKind, CollectionKind, Kind, ObjectKind};
 pub use nodeinfo::{NodeInfo, Software, Usage};
-pub use signer::{KnownKey, MAX_FRUITLESS_KEY_FETCHES, Signing};
+pub use signer::{DEFAULT_KEY_TTL, KnownKey, MAX_FRUITLESS_KEY_FETCHES, SignedFetch, Signing};
 
-use crate::fetch::Fetcher;
 use crate::kv::{KvError, KvStore};
 use crate::limits::PayloadLimits;
 use crate::portable::{ApUri, Hashlink, Media};
@@ -303,7 +302,7 @@ struct Inner<D> {
     webfinger_links: Option<LinksFn<D>>,
     handle_host: Option<HandleHostFn<D>>,
     nodeinfo: Option<NodeInfoFn<D>>,
-    signed_fetch: Option<signer::SignedFetch<D>>,
+    signed_fetch: Option<SignedFetch<D>>,
     on_error: Option<ErrorFn>,
     inboxes: Vec<(ActorKind, Template)>,
     shared_inbox: Option<Template>,
@@ -367,6 +366,15 @@ pub struct Federation<D> {
     inner: Arc<Inner<D>>,
 }
 
+/// What it serves, each kind with its template.
+impl<D> std::fmt::Debug for Federation<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Federation")
+            .field("templates", &self.inner.templates)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<D> Clone for Federation<D> {
     fn clone(&self) -> Self {
         Self {
@@ -376,18 +384,12 @@ impl<D> Clone for Federation<D> {
 }
 
 /// Wrap an application's async function as a stored dispatcher.
-fn boxed<A, T, E, F, Fut>(
-    f: F,
-) -> Arc<dyn Fn(A) -> BoxFuture<'static, Result<T, Error>> + Send + Sync>
+fn boxed<A, T, F, Fut>(f: F) -> Arc<dyn Fn(A) -> BoxFuture<'static, Result<T, Error>> + Send + Sync>
 where
     F: Fn(A) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<T, E>> + Send + 'static,
-    E: Into<Error>,
+    Fut: Future<Output = Result<T, Error>> + Send + 'static,
 {
-    Arc::new(move |a| {
-        let future = f(a);
-        Box::pin(async move { future.await.map_err(Into::into) })
-    })
+    Arc::new(move |a| Box::pin(f(a)))
 }
 
 /// Builds a [`Federation`].
@@ -401,7 +403,7 @@ pub struct Builder<D> {
     webfinger_links: Option<LinksFn<D>>,
     handle_host: Option<HandleHostFn<D>>,
     nodeinfo: Option<NodeInfoFn<D>>,
-    signed_fetch: Option<signer::SignedFetch<D>>,
+    signed_fetch: Option<SignedFetch<D>>,
     on_error: Option<ErrorFn>,
     inboxes: Vec<(ActorKind, String)>,
     shared_inbox: Option<String>,
@@ -424,6 +426,14 @@ pub struct Builder<D> {
     max_forwarded_collections: usize,
     remote_contexts: Option<RemoteContexts<D>>,
     errors: Vec<String>,
+}
+
+impl<D> std::fmt::Debug for Builder<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Builder")
+            .field("problems", &self.errors)
+            .finish_non_exhaustive()
+    }
 }
 
 enum Special {
@@ -513,6 +523,15 @@ pub struct Uris {
 /// origin, and the request, if there is one. Cheap to clone.
 pub struct Context<D> {
     inner: Arc<ContextInner<D>>,
+}
+
+/// Without the application's data, which may hold secrets.
+impl<D> std::fmt::Debug for Context<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Context")
+            .field("origin", &self.inner.origin.as_str())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<D> Clone for Context<D> {

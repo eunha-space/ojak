@@ -28,9 +28,6 @@ use std::sync::Arc;
 /// hosts of someone else's choosing.
 pub const MAX_GATEWAYS: usize = 5;
 
-/// What the application's [`DidResolver`] or [`ProofSigner`] fails with.
-pub type ResolverError = Box<dyn std::error::Error + Send + Sync>;
-
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Resolves the DID URLs of methods other than `did:key` to keys.
@@ -40,7 +37,7 @@ pub trait DidResolver: Send + Sync + 'static {
     fn resolve<'a>(
         &'a self,
         did_url: &'a str,
-    ) -> BoxFuture<'a, Result<Option<PublicKey>, ResolverError>>;
+    ) -> BoxFuture<'a, Result<Option<PublicKey>, crate::Error>>;
 }
 
 /// Why a portable document is not authentic.
@@ -58,15 +55,33 @@ pub enum PortableError {
         /// The DID it has to be under.
         did: String,
     },
-    /// The verification method did not resolve to a key.
-    Unresolved {
+    /// The verification method is a `did:key` that is not a key.
+    InvalidMethod {
         /// The verification method.
         method: String,
-        /// Why it did not resolve.
-        why: String,
+        /// Why it is not one.
+        error: crate::sig::Error,
+    },
+    /// The verification method is not a `did:key`, and there is no resolver
+    /// for other kinds.
+    NoResolver {
+        /// The verification method.
+        method: String,
+    },
+    /// The resolver knows no key by the verification method.
+    UnknownMethod {
+        /// The verification method.
+        method: String,
+    },
+    /// The resolver failed.
+    Resolver {
+        /// The verification method.
+        method: String,
+        /// What it failed with.
+        error: crate::Error,
     },
     /// The proof does not verify.
-    Invalid(String),
+    Invalid(crate::sig::Error),
     /// It is an actor and lists no gateway.
     NoGateways,
     /// It is an actor and lists something that is not a gateway: every
@@ -82,7 +97,16 @@ impl fmt::Display for PortableError {
             Self::ForeignMethod { method, did } => {
                 write!(f, "proof key {method} is not under {did}")
             }
-            Self::Unresolved { method, why } => write!(f, "{method} did not resolve: {why}"),
+            Self::InvalidMethod { method, error } => {
+                write!(f, "{method} did not resolve: {error}")
+            }
+            Self::NoResolver { method } => {
+                write!(f, "{method} did not resolve: no resolver for its method")
+            }
+            Self::UnknownMethod { method } => {
+                write!(f, "{method} did not resolve: unknown to the resolver")
+            }
+            Self::Resolver { method, error } => write!(f, "{method} did not resolve: {error}"),
             Self::Invalid(why) => write!(f, "proof does not verify: {why}"),
             Self::NoGateways => f.write_str("portable actor lists no gateways"),
             Self::InvalidGateway(gateway) => {
@@ -92,7 +116,28 @@ impl fmt::Display for PortableError {
     }
 }
 
-impl std::error::Error for PortableError {}
+impl PortableError {
+    /// Whether trying again later cannot help: always, but for a resolver
+    /// that failed, unless with a [permanent](crate::Error::is_permanent)
+    /// error.
+    #[must_use]
+    pub fn is_permanent(&self) -> bool {
+        match self {
+            Self::Resolver { error, .. } => error.is_permanent(),
+            _ => true,
+        }
+    }
+}
+
+impl std::error::Error for PortableError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidMethod { error, .. } | Self::Invalid(error) => Some(error),
+            Self::Resolver { error, .. } => error.chain().next(),
+            _ => None,
+        }
+    }
+}
 
 /// The key `did_url` names: a `did:key`'s own, or what `resolver` says.
 ///
@@ -103,18 +148,18 @@ pub async fn resolve(
     did_url: &str,
     resolver: Option<&dyn DidResolver>,
 ) -> Result<PublicKey, PortableError> {
-    let unresolved = |why: String| PortableError::Unresolved {
-        method: did_url.to_owned(),
-        why,
-    };
+    let method = did_url.to_owned();
     if did_url.starts_with("did:key:") {
-        return resolve_did_key(did_url).map_err(|error| unresolved(error.to_string()));
+        return resolve_did_key(did_url)
+            .map_err(|error| PortableError::InvalidMethod { method, error });
     }
-    let resolver = resolver.ok_or_else(|| unresolved("no resolver for its method".into()))?;
+    let Some(resolver) = resolver else {
+        return Err(PortableError::NoResolver { method });
+    };
     match resolver.resolve(did_url).await {
         Ok(Some(key)) => Ok(key),
-        Ok(None) => Err(unresolved("unknown to the resolver".into())),
-        Err(error) => Err(unresolved(error.to_string())),
+        Ok(None) => Err(PortableError::UnknownMethod { method }),
+        Err(error) => Err(PortableError::Resolver { method, error }),
     }
 }
 
@@ -195,7 +240,7 @@ async fn verify_document(
         };
         match result {
             Ok(covered) => return Ok(covered),
-            Err(error) => last = PortableError::Invalid(error.to_string()),
+            Err(error) => last = PortableError::Invalid(error),
         }
     }
     Err(last)
@@ -431,7 +476,7 @@ pub trait ProofSigner: Send + Sync + 'static {
     fn verification_method(&self) -> &str;
 
     /// `document` with an integrity proof attached.
-    fn prove<'a>(&'a self, document: &'a Value) -> BoxFuture<'a, Result<Value, ResolverError>>;
+    fn prove<'a>(&'a self, document: &'a Value) -> BoxFuture<'a, Result<Value, crate::Error>>;
 }
 
 impl<S: ProofSigner + ?Sized> ProofSigner for Arc<S> {
@@ -439,7 +484,7 @@ impl<S: ProofSigner + ?Sized> ProofSigner for Arc<S> {
         (**self).verification_method()
     }
 
-    fn prove<'a>(&'a self, document: &'a Value) -> BoxFuture<'a, Result<Value, ResolverError>> {
+    fn prove<'a>(&'a self, document: &'a Value) -> BoxFuture<'a, Result<Value, crate::Error>> {
         (**self).prove(document)
     }
 }
@@ -482,8 +527,8 @@ impl Ed25519Signer {
     /// # Errors
     ///
     /// When `pem` is not one.
-    pub fn from_pem(pem: &str) -> Result<Self, ResolverError> {
-        let (seed, _) = integrity::parse_ed25519_key(pem).map_err(|error| error.to_string())?;
+    pub fn from_pem(pem: &str) -> Result<Self, crate::sig::Error> {
+        let (seed, _) = integrity::parse_ed25519_key(pem)?;
         Ok(Self::new(seed))
     }
 
@@ -499,7 +544,7 @@ impl ProofSigner for Ed25519Signer {
         &self.method
     }
 
-    fn prove<'a>(&'a self, document: &'a Value) -> BoxFuture<'a, Result<Value, ResolverError>> {
+    fn prove<'a>(&'a self, document: &'a Value) -> BoxFuture<'a, Result<Value, crate::Error>> {
         Box::pin(async move {
             integrity::sign_object_integrity_proof(
                 document,
@@ -507,7 +552,7 @@ impl ProofSigner for Ed25519Signer {
                 &self.seed,
                 chrono::Utc::now().timestamp(),
             )
-            .map_err(|error| error.to_string().into())
+            .map_err(crate::Error::from)
         })
     }
 }
@@ -649,7 +694,7 @@ mod tests {
             fn resolve<'a>(
                 &'a self,
                 did_url: &'a str,
-            ) -> BoxFuture<'a, Result<Option<PublicKey>, ResolverError>> {
+            ) -> BoxFuture<'a, Result<Option<PublicKey>, crate::Error>> {
                 let key = (did_url == "did:web:a.example#key")
                     .then(|| PublicKey::Ed25519(Box::new(self.0.0)));
                 Box::pin(async move { Ok(key) })
@@ -672,7 +717,9 @@ mod tests {
         .unwrap();
         assert!(matches!(
             verify(&signed, None).await,
-            Err(PortableError::Unresolved { .. })
+            Err(PortableError::NoResolver { .. }
+                | PortableError::UnknownMethod { .. }
+                | PortableError::Resolver { .. })
         ));
         let resolver = Web(PublicKeyBytes(public));
         verify(&signed, Some(&resolver)).await.unwrap();

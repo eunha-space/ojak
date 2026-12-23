@@ -1,7 +1,7 @@
 //! Keeping the keys deliveries are signed with, once loaded.
 
 use super::SenderKeys;
-use crate::queue::QueueError;
+use crate::Error;
 use crate::sig::SenderKey;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -21,6 +21,15 @@ pub struct CachingSenderKeys<K> {
     inner: K,
     ttl: Duration,
     loaded: Mutex<HashMap<String, (Instant, SenderKey)>>,
+}
+
+/// Without the keys.
+impl<K> std::fmt::Debug for CachingSenderKeys<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachingSenderKeys")
+            .field("ttl", &self.ttl)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<K> CachingSenderKeys<K> {
@@ -53,7 +62,7 @@ impl<K> CachingSenderKeys<K> {
 }
 
 impl<K: SenderKeys> SenderKeys for CachingSenderKeys<K> {
-    async fn key(&self, sender: &str) -> Result<Option<SenderKey>, QueueError> {
+    async fn key(&self, sender: &str) -> Result<Option<SenderKey>, Error> {
         if let Some(key) = self.cached(sender) {
             return Ok(Some(key));
         }
@@ -81,7 +90,7 @@ mod tests {
     }
 
     impl SenderKeys for Counting {
-        async fn key(&self, sender: &str) -> Result<Option<SenderKey>, QueueError> {
+        async fn key(&self, sender: &str) -> Result<Option<SenderKey>, Error> {
             self.loads.fetch_add(1, Ordering::SeqCst);
             Ok((sender == "alice").then(|| self.key.clone()))
         }
@@ -92,15 +101,9 @@ mod tests {
     }
 
     fn key() -> SenderKey {
-        let pem = crate::sig::signature::generate_rsa_keypair(&mut rand_core::UnwrapErr(
-            getrandom::SysRng,
-        ))
-        .unwrap()
-        .0;
-        SenderKey {
-            key_id: "https://a.example/users/alice#main-key".into(),
-            private_key: Arc::new(crate::sig::PrivateKey::from_pem(&pem).unwrap()),
-        }
+        let pair =
+            crate::sig::RsaKeyPair::generate(&mut rand_core::UnwrapErr(getrandom::SysRng)).unwrap();
+        SenderKey::from_pem("https://a.example/users/alice#main-key", &pair.private_pem).unwrap()
     }
 
     #[tokio::test]

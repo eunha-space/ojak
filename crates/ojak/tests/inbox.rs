@@ -8,11 +8,11 @@ use axum::routing;
 use ojak::client::{Client, ClientConfig};
 use ojak::federation::{
     ActorRef, CollectionRef, Context, Federation, Forward, ForwardTo, Found, Handled, InboxWorker,
-    InboxWorkerConfig, Received,
+    InboxWorkerConfig, Received, SignedFetch,
 };
 use ojak::fetch::Fetcher;
 use ojak::kv::MemoryKvStore;
-use ojak::queue::{MemoryQueue, RetryPolicy, SharedQueue, shared};
+use ojak::queue::{MemoryQueue, QueueError, RetryPolicy, SharedQueue, shared};
 use ojak::sig::Scheme;
 use ojak::sig::signature::{PrivateKey, sign_request_with_key};
 use ojak_vocab::generated::{Create, Delete, Follow, Like};
@@ -64,7 +64,7 @@ fn record<T: ojak_vocab::json::ToJson>(
     ctx: &Context<App>,
     kind: &'static str,
     received: &Received<T>,
-) -> Result<(), String> {
+) -> Result<(), ojak::Error> {
     let store = ctx.data();
     if store
         .failures
@@ -139,6 +139,20 @@ async fn serve_remote(remote: Remote) -> String {
 fn federation(
     configure: impl FnOnce(ojak::federation::Builder<App>) -> ojak::federation::Builder<App>,
 ) -> Federation<App> {
+    built(|keys| keys, configure)
+}
+
+/// [`federation`], with senders verified as `verify` has it.
+fn federation_verifying(
+    verify: impl FnOnce(SignedFetch<App>) -> SignedFetch<App>,
+) -> Federation<App> {
+    built(verify, |builder| builder)
+}
+
+fn built(
+    verify: impl FnOnce(SignedFetch<App>) -> SignedFetch<App>,
+    configure: impl FnOnce(ojak::federation::Builder<App>) -> ojak::federation::Builder<App>,
+) -> Federation<App> {
     let client = Client::new(ClientConfig {
         allow_private: vec!["127.0.0.0/8".parse().unwrap()],
         ..ClientConfig::default()
@@ -150,7 +164,7 @@ fn federation(
             ojak::federation::ActorKind::new("person"),
             "/ap/users/{user_id}",
             |_, id: String| async move {
-                Ok::<_, String>(Found::Found(
+                Ok(Found::Found(
                     json!({"id": format!("https://{HOST}/ap/users/{id}")}),
                 ))
             },
@@ -160,15 +174,13 @@ fn federation(
             "/ap/users/{user_id}/inbox",
         )
         .shared_inbox("/ap/inbox")
-        .signed_fetch(
+        .signed_fetch(verify(SignedFetch::new(
             Arc::new(Fetcher::new(client, Scheme::DraftCavage)),
             MemoryKvStore::new(),
-            Duration::from_secs(3600),
-            |_| async { Ok::<_, String>(None) },
-        )
-        .on::<Follow, _, _, _>(|ctx, received| async move { record(&ctx, "Follow", &received) })
-        .on::<Create, _, _, _>(|ctx, received| async move { record(&ctx, "Create", &received) })
-        .on::<Delete, _, _, _>(|ctx, received| async move { record(&ctx, "Delete", &received) })
+        )))
+        .on::<Follow, _, _>(|ctx, received| async move { record(&ctx, "Follow", &received) })
+        .on::<Create, _, _>(|ctx, received| async move { record(&ctx, "Create", &received) })
+        .on::<Delete, _, _>(|ctx, received| async move { record(&ctx, "Delete", &received) })
         .on_unverified(|ctx: Context<App>, document| async move {
             ctx.data().unverified.lock().unwrap().push(document);
         })
@@ -288,9 +300,7 @@ async fn repeats_are_deduplicated_per_inbox_and_unknown_recipients_are_refused()
     let bob = serve_remote(Remote::default()).await;
     let key_id = format!("{bob}#main-key");
     let federation = federation(|builder| {
-        builder.inbox_recipient(
-            |_, actor| async move { Ok::<_, String>(actor.identifier != "missing") },
-        )
+        builder.inbox_recipient(|_, actor| async move { Ok(actor.identifier != "missing") })
     });
     let store = App::default();
     let body = follow(&bob, 1);
@@ -316,9 +326,9 @@ async fn the_actor_fetched_for_a_key_is_handed_over() {
     let key_id = format!("{bob}#main-key");
     let documents: Arc<Mutex<Vec<Value>>> = Arc::default();
     let seen = documents.clone();
-    let federation = federation(move |b| {
+    let federation = federation_verifying(move |keys| {
         let seen = seen.clone();
-        b.key_fetched(move |_, document| {
+        keys.key_fetched(move |_, document| {
             let seen = seen.clone();
             async move { seen.lock().unwrap().push(document) }
         })
@@ -567,7 +577,7 @@ async fn an_object_embedded_in_a_kept_one_from_elsewhere_arrives_as_a_reference(
 async fn each_tenant_remembers_what_it_has_seen_in_its_own_store() {
     let bob = serve_remote(Remote::default()).await;
     let key_id = format!("{bob}#main-key");
-    let federation = federation(|b| b.kv_for(|store: &App| store.kv.clone()));
+    let federation = federation_verifying(|keys| keys.kv_for(|store: &App| store.kv.clone()));
     let (first, second) = (App::default(), App::default());
 
     let activity = follow(&bob, 1);
@@ -653,9 +663,8 @@ async fn a_blocked_server_costs_no_key_fetch() {
     let remote = Remote::default();
     let bob = serve_remote(remote.clone()).await;
     let key_id = format!("{bob}#main-key");
-    let federation = federation(|b| {
-        b.blocked(|_, host: String| async move { Ok::<_, String>(host == "127.0.0.1") })
-    });
+    let federation =
+        federation(|b| b.blocked(|_, host: String| async move { Ok(host == "127.0.0.1") }));
     let store = App::default();
 
     let activity = follow(&bob, 1);
@@ -689,7 +698,7 @@ async fn a_blocked_key_is_refused_in_the_words_asked_for() {
         assert_eq!(response.status(), 403);
         response.into_body()
     };
-    let block = |_, _: String| async { Ok::<_, String>(true) };
+    let block = |_, _: String| async { Ok(true) };
 
     let plain = refusal(federation(|b| b.blocked(block))).await;
     assert!(serde_json::from_slice::<Value>(&plain).is_err());
@@ -779,9 +788,9 @@ impl From<Refusal> for ojak::Error {
 }
 
 /// A listener registered as it is written: no closure, no type arguments.
-async fn refuse_likes(ctx: Context<App>, _: Received<Like>) -> Result<(), Refusal> {
+async fn refuse_likes(ctx: Context<App>, _: Received<Like>) -> Result<(), ojak::Error> {
     ctx.data().refused.fetch_add(1, Ordering::SeqCst);
-    Err(Refusal)
+    Err(Refusal.into())
 }
 
 fn like(bob: &str, n: u32) -> Value {
@@ -854,7 +863,7 @@ async fn an_inbox_that_could_not_authenticate_is_not_built() {
             .actor(
                 ojak::federation::ActorKind::new("person"),
                 "/ap/users/{id}",
-                |_, _: String| async { Ok::<_, String>(Found::NotFound) },
+                |_, _: String| async { Ok(Found::NotFound) },
             )
     };
     assert!(error(base().shared_inbox("/ap/inbox")).contains("needs signed_fetch"));
@@ -868,8 +877,8 @@ async fn an_inbox_that_could_not_authenticate_is_not_built() {
     assert!(
         error(
             base()
-                .on::<Follow, _, _, _>(|_, _| async { Ok::<_, String>(()) })
-                .on::<Follow, _, _, _>(|_, _| async { Ok::<_, String>(()) })
+                .on::<Follow, _, _>(|_, _| async { Ok(()) })
+                .on::<Follow, _, _>(|_, _| async { Ok(()) })
         )
         .contains("two listeners")
     );
@@ -1036,31 +1045,24 @@ async fn a_known_key_and_the_catch_all() {
     let caught: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
     let catch = caught.clone();
     let bob_url = Url::parse(&bob).unwrap();
-    let federation = federation(move |b| {
-        let catch = catch.clone();
+    let known_key = move |_, key: String| {
         let bob_url = bob_url.clone();
-        b.known_key(move |_, key: String| {
-            let bob_url = bob_url.clone();
-            async move {
-                Ok::<_, String>(
-                    (key == format!("{bob_url}#main-key"))
-                        .then(|| ojak::federation::KnownKey::rsa(PUBLIC_KEY, bob_url)),
-                )
-            }
-        })
-        .on_any(
-            move |_, received: Received<ojak_vocab::generated::AnyObject>| {
-                let catch = catch.clone();
-                async move {
-                    catch
-                        .lock()
-                        .unwrap()
-                        .push((received.sender.to_string(), received.vouched));
-                    Ok::<_, String>(())
-                }
-            },
-        )
-    });
+        async move {
+            Ok((key == format!("{bob_url}#main-key"))
+                .then(|| ojak::federation::KnownKey::rsa(PUBLIC_KEY, bob_url)))
+        }
+    };
+    let on_any = move |_, received: Received<ojak_vocab::generated::AnyObject>| {
+        let catch = catch.clone();
+        async move {
+            catch
+                .lock()
+                .unwrap()
+                .push((received.sender.to_string(), received.vouched));
+            Ok(())
+        }
+    };
+    let federation = built(|keys| keys.known_key(known_key), |b| b.on_any(on_any));
     let store = App::default();
 
     let announce = json!({
@@ -1112,16 +1114,16 @@ async fn a_reply_to_our_post_is_forwarded_to_its_authors_followers() {
         b.object(
             ojak::federation::ObjectKind::new("post"),
             "/ap/posts/{post_id}",
-            |_, _| async { Ok::<_, String>(Found::NotFound) },
+            |_, _| async { Ok(Found::NotFound) },
         )
         .collection(
             ojak::federation::CollectionKind::new("followers"),
             "/ap/users/{user_id}/followers",
-            Collection::new(|_, _, _| async { Ok::<_, String>(None::<Page>) }),
+            Collection::new(|_, _, _| async { Ok(None::<Page>) }),
         )
         .forward(|ctx: Context<App>, forward| async move {
             ctx.data().forwarded.lock().unwrap().push(forward);
-            Ok::<_, String>(())
+            Ok(())
         })
     });
     let store = App::default();
@@ -1248,9 +1250,9 @@ async fn a_key_the_application_keeps_is_not_cached_twice() {
     // The application's own store of actors' keys.
     let kept: Arc<Mutex<Option<String>>> = Arc::default();
     let (keep, give) = (kept.clone(), kept.clone());
-    let keeping = federation(move |b| {
+    let keeping = federation_verifying(move |keys| {
         let (keep, give) = (keep.clone(), give.clone());
-        b.key_fetched(move |_, document: Value| {
+        keys.key_fetched(move |_, document: Value| {
             let keep = keep.clone();
             async move {
                 *keep.lock().unwrap() = document["publicKey"]["publicKeyPem"]
@@ -1262,12 +1264,11 @@ async fn a_key_the_application_keeps_is_not_cached_twice() {
             let give = give.clone();
             async move {
                 let actor = Url::parse(key.split('#').next().unwrap()).unwrap();
-                Ok::<_, String>(
-                    give.lock()
-                        .unwrap()
-                        .clone()
-                        .map(|pem| ojak::federation::KnownKey::rsa(pem, actor)),
-                )
+                Ok(give
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .map(|pem| ojak::federation::KnownKey::rsa(pem, actor)))
             }
         })
     });
@@ -1616,18 +1617,16 @@ async fn a_relayed_activity_read_as_written_is_read_as_signed() {
     let federation = Federation::<App>::builder()
         .origin(Url::parse(&format!("https://{HOST}")).unwrap())
         .shared_inbox("/ap/inbox")
-        .signed_fetch(
+        .signed_fetch(SignedFetch::new(
             Arc::new(Fetcher::new(client, Scheme::DraftCavage)),
             MemoryKvStore::new(),
-            Duration::from_secs(3600),
-            |_| async { Ok::<_, String>(None) },
-        )
+        ))
         .read_inbox_as_written()
         .on_any(move |_, received| {
             let kept = kept.clone();
             async move {
                 kept.lock().unwrap().push(received.vouched);
-                Ok::<_, String>(())
+                Ok(())
             }
         })
         .build()
@@ -1703,7 +1702,7 @@ async fn a_relayed_activity_is_checked_over_a_context_the_application_loads() {
                 if iri == CONTEXT {
                     Ok(body)
                 } else {
-                    Err(format!("{iri} is not served"))
+                    Err(format!("{iri} is not served").into())
                 }
             }
         })
@@ -1857,9 +1856,9 @@ async fn an_activity_whose_request_was_cancelled_is_not_taken_for_handled() {
     let bob = serve_remote(Remote::default()).await;
     let key_id = format!("{bob}#main-key");
     let federation = federation(|b| {
-        b.on::<Like, _, _, _>(|_, _| async {
+        b.on::<Like, _, _>(|_, _| async {
             std::future::pending::<()>().await;
-            Ok::<_, String>(())
+            Ok(())
         })
     });
     let store = App::default();
@@ -1880,13 +1879,13 @@ async fn a_listener_that_panics_in_a_request_fails_it() {
     let bob = serve_remote(Remote::default()).await;
     let key_id = format!("{bob}#main-key");
     let federation = federation(|b| {
-        b.on::<Like, _, _, _>(|ctx: Context<App>, _| async move {
+        b.on::<Like, _, _>(|ctx: Context<App>, _| async move {
             assert_ne!(
                 ctx.data().refused.fetch_add(1, Ordering::SeqCst),
                 0,
                 "the first time"
             );
-            Ok::<_, String>(())
+            Ok(())
         })
     });
     let store = App::default();
@@ -1972,7 +1971,7 @@ async fn forged_requests_do_not_each_fetch_the_key() {
 async fn made_up_keys_do_not_each_cost_their_server_a_fetch() {
     let remote = Remote::default();
     let bob = serve_remote(remote.clone()).await;
-    let federation = federation(|b| b.max_fruitless_key_fetches(5));
+    let federation = federation_verifying(|keys| keys.max_fruitless_key_fetches(5));
     let store = App::default();
     let from = |actor: &str, n| {
         let activity = follow(actor, n);
@@ -2024,7 +2023,7 @@ async fn made_up_keys_do_not_each_cost_their_server_a_fetch() {
 async fn a_server_clearing_out_accounts_does_not_use_up_its_fetches() {
     let remote = Remote::default();
     let bob = serve_remote(remote.clone()).await;
-    let federation = federation(|b| b.max_fruitless_key_fetches(5));
+    let federation = federation_verifying(|keys| keys.max_fruitless_key_fetches(5));
     let store = App::default();
     for n in 0..20 {
         let gone = bob.replace("/users/bob", &format!("/gone/{n}"));
@@ -2061,10 +2060,10 @@ async fn a_rotated_key_is_fetched_once_and_used() {
             .unwrap()
             .1;
     let actor = Url::parse(&bob).unwrap();
-    let federation = federation(|b| {
-        b.known_key(move |_, _| {
+    let federation = federation_verifying(|keys| {
+        keys.known_key(move |_, _| {
             let known = ojak::federation::KnownKey::rsa(old.clone(), actor.clone());
-            async move { Ok::<_, String>(Some(known)) }
+            async move { Ok(Some(known)) }
         })
     });
     let store = App::default();
@@ -2111,12 +2110,12 @@ async fn a_known_ed25519_key_verifies_a_proof() {
     let bob = serve_remote(remote.clone()).await;
     let (seed, public) = give_multikey(&remote);
     let actor = Url::parse(&bob).unwrap();
-    let federation = federation(|b| {
-        b.known_key(move |_, key_id: String| {
+    let federation = federation_verifying(|keys| {
+        keys.known_key(move |_, key_id: String| {
             let known = key_id
                 .ends_with("#ed25519-key")
                 .then(|| ojak::federation::KnownKey::ed25519(public, actor.clone()));
-            async move { Ok::<_, String>(known) }
+            async move { Ok(known) }
         })
     });
     let store = App::default();
@@ -2155,13 +2154,13 @@ async fn queued_likes(
 #[tokio::test]
 async fn a_worker_outlives_a_listener_that_panics() {
     let federation = federation(|b| {
-        b.on::<Like, _, _, _>(|ctx: Context<App>, _| async move {
+        b.on::<Like, _, _>(|ctx: Context<App>, _| async move {
             assert_ne!(
                 ctx.data().refused.fetch_add(1, Ordering::SeqCst),
                 0,
                 "the first one"
             );
-            Ok::<_, String>(())
+            Ok(())
         })
     });
     let config = InboxWorkerConfig {
@@ -2195,7 +2194,7 @@ async fn a_listener_is_stopped_within_its_lease() {
     let most = Arc::new(AtomicUsize::new(0));
     let (now, peak) = (running.clone(), most.clone());
     let federation = federation(move |b| {
-        b.on::<Like, _, _, _>(move |ctx: Context<App>, _| {
+        b.on::<Like, _, _>(move |ctx: Context<App>, _| {
             let (now, peak) = (now.clone(), peak.clone());
             async move {
                 struct Leave(Arc<AtomicUsize>);
@@ -2209,7 +2208,7 @@ async fn a_listener_is_stopped_within_its_lease() {
                 if ctx.data().refused.fetch_add(1, Ordering::SeqCst) < 2 {
                     std::future::pending::<()>().await;
                 }
-                Ok::<_, String>(())
+                Ok(())
             }
         })
     });
@@ -2233,4 +2232,70 @@ async fn a_listener_is_stopped_within_its_lease() {
     assert_eq!(store.refused.load(Ordering::SeqCst), 3);
     assert_eq!(most.load(Ordering::SeqCst), 1, "never twice at once");
     assert!(queue.records()[0].complete);
+}
+
+/// A queue whose database is away.
+struct Away;
+
+impl ojak::queue::Queue for Away {
+    async fn enqueue(&self, _: &str, _: Vec<Value>) -> Result<(), QueueError> {
+        Err(QueueError::new("away"))
+    }
+
+    async fn enqueue_ordered(&self, _: &str, _: Vec<(String, Value)>) -> Result<(), QueueError> {
+        Err(QueueError::new("away"))
+    }
+
+    async fn claim(
+        &self,
+        _: &str,
+        _: usize,
+        _: std::time::Duration,
+    ) -> Result<Vec<ojak::queue::Job>, QueueError> {
+        Err(QueueError::new("away"))
+    }
+
+    async fn complete(&self, _: &str) -> Result<(), QueueError> {
+        Err(QueueError::new("away"))
+    }
+
+    async fn retry(&self, _: &str, _: std::time::Duration, _: &str) -> Result<(), QueueError> {
+        Err(QueueError::new("away"))
+    }
+
+    async fn fail(&self, _: &str, _: &str) -> Result<(), QueueError> {
+        Err(QueueError::new("away"))
+    }
+
+    async fn next_due(&self, _: &str) -> Result<Option<std::time::Duration>, QueueError> {
+        Err(QueueError::new("away"))
+    }
+}
+
+/// Both workers wait out a queue that fails, but say so.
+#[tokio::test]
+async fn a_queue_that_fails_is_reported() {
+    let reports: Arc<Mutex<Vec<String>>> = Arc::default();
+    let report = |reports: &Arc<Mutex<Vec<String>>>| {
+        let reports = reports.clone();
+        move |error: &ojak::Error| {
+            assert!(error.downcast_ref::<QueueError>().is_some());
+            reports.lock().unwrap().push(error.to_string());
+        }
+    };
+    let soon = || tokio::time::sleep(std::time::Duration::from_millis(50));
+
+    let federation = federation(|b| b.on_error(report(&reports)));
+    InboxWorker::new(federation, App::default(), ojak::queue::shared(Away))
+        .run_until(soon())
+        .await;
+    assert_eq!(*reports.lock().unwrap(), ["away"]);
+
+    let keys: std::collections::HashMap<String, ojak::sig::SenderKey> = Default::default();
+    let client = Client::new(ClientConfig::default()).unwrap();
+    ojak::deliverer::Deliverer::new(Away, keys, client, Default::default())
+        .on_error(report(&reports))
+        .run_until(soon())
+        .await;
+    assert_eq!(*reports.lock().unwrap(), ["away", "away"]);
 }

@@ -70,6 +70,14 @@ pub struct Collection<D> {
     count_pages: bool,
 }
 
+impl<D> std::fmt::Debug for Collection<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Collection")
+            .field("ordered", &self.ordered)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<D> Clone for Collection<D> {
     fn clone(&self) -> Self {
         Self {
@@ -93,11 +101,10 @@ impl<D: Clone + Send + Sync + 'static> Collection<D> {
     ///
     /// Without [`Collection::first_cursor`], the collection is one document:
     /// `page` is called once, with no cursor, and every item is in it.
-    pub fn new<F, Fut, E>(page: F) -> Self
+    pub fn new<F, Fut>(page: F) -> Self
     where
         F: Fn(Context<D>, String, Option<String>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<Page>, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Option<Page>, Error>> + Send + 'static,
     {
         let page = boxed(move |(context, identifier, cursor)| page(context, identifier, cursor));
         Self {
@@ -196,11 +203,10 @@ impl<D: Clone + Send + Sync + 'static> Collection<D> {
 
     /// How many items the collection has, for `totalItems`.
     #[must_use]
-    pub fn count<F, Fut, E>(mut self, count: F) -> Self
+    pub fn count<F, Fut>(mut self, count: F) -> Self
     where
         F: Fn(Context<D>, String) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<u64>, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Option<u64>, Error>> + Send + 'static,
     {
         let count = boxed(move |(context, identifier)| count(context, identifier));
         self.count = Some(Arc::new(move |context, identifier| {
@@ -212,11 +218,10 @@ impl<D: Clone + Send + Sync + 'static> Collection<D> {
     /// Where the collection starts, which makes it paged; `None` when there is
     /// no such collection.
     #[must_use]
-    pub fn first_cursor<F, Fut, E>(mut self, first: F) -> Self
+    pub fn first_cursor<F, Fut>(mut self, first: F) -> Self
     where
         F: Fn(Context<D>, String) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<First>, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Option<First>, Error>> + Send + 'static,
     {
         let first = boxed(move |(context, identifier)| first(context, identifier));
         self.first = Some(Arc::new(move |context, identifier| {
@@ -227,11 +232,10 @@ impl<D: Clone + Send + Sync + 'static> Collection<D> {
 
     /// The cursor of its last page, for `last`.
     #[must_use]
-    pub fn last_cursor<F, Fut, E>(mut self, last: F) -> Self
+    pub fn last_cursor<F, Fut>(mut self, last: F) -> Self
     where
         F: Fn(Context<D>, String) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<String>, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Option<String>, Error>> + Send + 'static,
     {
         let last = boxed(move |(context, identifier)| last(context, identifier));
         self.last = Some(Arc::new(move |context, identifier| {
@@ -246,11 +250,10 @@ impl<D: Clone + Send + Sync + 'static> Collection<D> {
     /// by one of them. `None` keeps the URI of the template it was asked at.
     /// The collection and its pages are named, and linked, by this URI.
     #[must_use]
-    pub fn uri<F, Fut, E>(mut self, uri: F) -> Self
+    pub fn uri<F, Fut>(mut self, uri: F) -> Self
     where
         F: Fn(Context<D>, String) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<Url>, E>> + Send + 'static,
-        E: Into<Error>,
+        Fut: Future<Output = Result<Option<Url>, Error>> + Send + 'static,
     {
         let uri = boxed(move |(context, identifier)| uri(context, identifier));
         self.uri = Some(Arc::new(move |context, identifier| {

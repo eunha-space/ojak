@@ -76,6 +76,17 @@ pub struct Walk<'a> {
     total: Option<u64>,
 }
 
+impl std::fmt::Debug for Walk<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Walk")
+            .field("collection", &self.collection)
+            .field("limits", &self.limits)
+            .field("pages", &self.pages)
+            .field("read", &self.read)
+            .finish_non_exhaustive()
+    }
+}
+
 enum Next {
     /// The collection, not yet fetched.
     Collection(Url),

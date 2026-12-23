@@ -151,13 +151,13 @@ impl Address {
 ///
 /// When the document is not XML, has no default namespace, or has no such
 /// link with a `template`.
-pub fn lrdd_template(xrd: &str) -> Result<String, String> {
+pub fn lrdd_template(xrd: &str) -> Result<String, HostMetaError> {
     let document =
-        roxmltree::Document::parse(xrd).map_err(|error| format!("invalid XML: {error}"))?;
+        roxmltree::Document::parse(xrd).map_err(|error| HostMetaError::Xml(XmlError(error)))?;
     let namespace = document
         .root_element()
         .default_namespace()
-        .ok_or("invalid XML: no default namespace")?;
+        .ok_or(HostMetaError::NoNamespace)?;
     document
         .descendants()
         .find(|node| {
@@ -166,11 +166,57 @@ pub fn lrdd_template(xrd: &str) -> Result<String, String> {
                 && node.tag_name().namespace() == Some(namespace)
                 && node.attribute("rel") == Some("lrdd")
         })
-        .ok_or("host-meta without link to Webfinger")?
+        .ok_or(HostMetaError::NoLink)?
         .attribute("template")
         .map(str::to_owned)
-        .ok_or_else(|| "host-meta link to Webfinger without a template".to_owned())
+        .ok_or(HostMetaError::NoTemplate)
 }
+
+/// Why a host-meta document names no WebFinger query template.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum HostMetaError {
+    /// It is not XML.
+    Xml(XmlError),
+    /// It has no default namespace.
+    NoNamespace,
+    /// It has no `lrdd` link.
+    NoLink,
+    /// Its `lrdd` link has no `template`.
+    NoTemplate,
+}
+
+impl fmt::Display for HostMetaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Xml(error) => write!(f, "invalid XML: {error}"),
+            Self::NoNamespace => f.write_str("invalid XML: no default namespace"),
+            Self::NoLink => f.write_str("host-meta without link to Webfinger"),
+            Self::NoTemplate => f.write_str("host-meta link to Webfinger without a template"),
+        }
+    }
+}
+
+impl std::error::Error for HostMetaError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Xml(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// XML that cannot be parsed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct XmlError(roxmltree::Error);
+
+impl fmt::Display for XmlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for XmlError {}
 
 /// An `acct:` URI or a bare handle split at its `@`s as Ruby's
 /// `split('@')` splits it, keeping the first two parts, as
@@ -366,6 +412,17 @@ impl ResolveError {
         match self {
             Self::Fetch(error) => error.status(),
             _ => None,
+        }
+    }
+
+    /// Whether trying again later cannot help: as
+    /// [`FetchError::is_permanent`] says of a fetch that failed, and so for
+    /// an answer that does not name what it has to.
+    #[must_use]
+    pub fn is_permanent(&self) -> bool {
+        match self {
+            Self::Fetch(error) => error.is_permanent(),
+            _ => true,
         }
     }
 }
@@ -657,8 +714,7 @@ impl Fetcher {
         if response.status != 200 {
             return Err(FetchError::Status(response.status));
         }
-        let jrd: Value = serde_json::from_slice(&response.body)
-            .map_err(|error| FetchError::Invalid(error.to_string()))?;
+        let jrd: Value = serde_json::from_slice(&response.body).map_err(FetchError::Json)?;
         if !jrd.is_object() {
             return Err(FetchError::Invalid("not an object".into()));
         }

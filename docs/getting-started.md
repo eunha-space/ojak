@@ -30,18 +30,16 @@ her key stays the same across restarts:
 
 ~~~~ rust
 /// Alice's key pair, as PEM: made on the first run, and read after that.
-fn alice_keys() -> Result<(String, String), Box<dyn std::error::Error>> {
+fn alice_keys() -> Result<RsaKeyPair, Box<dyn std::error::Error>> {
     if !std::path::Path::new("alice.pem").exists() {
-        let (private, public) = ojak::sig::signature::generate_rsa_keypair(
-            &mut rand_core::UnwrapErr(getrandom::SysRng),
-        )?;
-        std::fs::write("alice.pem", private)?;
-        std::fs::write("alice.pub.pem", public)?;
+        let pair = RsaKeyPair::generate(&mut rand_core::UnwrapErr(getrandom::SysRng))?;
+        std::fs::write("alice.pem", pair.private_pem)?;
+        std::fs::write("alice.pub.pem", pair.public_pem)?;
     }
-    Ok((
-        std::fs::read_to_string("alice.pem")?,
-        std::fs::read_to_string("alice.pub.pem")?,
-    ))
+    Ok(RsaKeyPair {
+        private_pem: std::fs::read_to_string("alice.pem")?,
+        public_pem: std::fs::read_to_string("alice.pub.pem")?,
+    })
 }
 ~~~~
 
@@ -60,18 +58,18 @@ Here it holds Alice's key and the two things that talk to other servers:
 
 ~~~~ rust
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Router;
 use ojak::client::{Client, ClientConfig};
 use ojak::deliverer::{Deliverer, DelivererConfig};
 use ojak::federation::{
-    ActorKind, ActorRef, Context, Error, Federation, Found, PublicKey, Received, with_keys,
+    ActorKind, ActorRef, Context, Error, Federation, Found, PublicKey, Received, SignedFetch,
+    with_keys,
 };
 use ojak::fetch::Fetcher;
 use ojak::kv::MemoryKvStore;
 use ojak::queue::MemoryQueue;
-use ojak::sig::{PrivateKey, Scheme, SenderKey};
+use ojak::sig::{RsaKeyPair, Scheme, SenderKey};
 use ojak_vocab::Follow;
 use serde_json::{Value, json};
 
@@ -162,11 +160,8 @@ The federation is built once, at start-up, from everything above:
 ~~~~ rust
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (private_pem, public_pem) = alice_keys()?;
-    let key = SenderKey {
-        key_id: format!("{ALICE}#main-key"),
-        private_key: Arc::new(PrivateKey::from_pem(&private_pem)?),
-    };
+    let pair = alice_keys()?;
+    let key = SenderKey::from_pem(format!("{ALICE}#main-key"), &pair.private_pem)?;
     let client = Client::new(ClientConfig::default())?;
     let fetcher = Arc::new(Fetcher::new(client.clone(), Scheme::DraftCavage));
     let deliverer = Arc::new(Deliverer::new(
@@ -176,7 +171,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         DelivererConfig::default(),
     ));
     let app = App {
-        public_pem,
+        public_pem: pair.public_pem,
         key,
         fetcher: fetcher.clone(),
         deliverer: deliverer.clone(),
@@ -186,18 +181,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .origin(ORIGIN.parse()?)
         .actor(PERSON, "/users/{username}", alice)
         .key_pairs(|ctx: Context<App>, actor: ActorRef| async move {
-            Ok::<_, Error>(vec![PublicKey::Rsa {
+            Ok(vec![PublicKey::Rsa {
                 id: ctx.key_id(actor.kind, &actor.identifier).to_string(),
                 pem: ctx.data().public_pem.clone(),
             }])
         })
         .handle(|_, username: String| async move {
-            Ok::<_, Error>((username == "alice").then(|| ActorRef::new(PERSON, username)))
+            Ok((username == "alice").then(|| ActorRef::new(PERSON, username)))
         })
         .inbox(PERSON, "/users/{username}/inbox")
-        .signed_fetch(fetcher, MemoryKvStore::new(), Duration::from_secs(3600), |ctx: Context<App>| async move {
-            Ok::<_, Error>(Some(ctx.data().key.clone()))
-        })
+        .signed_fetch(
+            SignedFetch::new(fetcher, MemoryKvStore::new())
+                .key(|ctx: Context<App>| async move { Ok(Some(ctx.data().key.clone())) }),
+        )
         .on(on_follow)
         .build()?;
 

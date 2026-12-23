@@ -9,6 +9,7 @@
 
 use super::{BoxFuture, Context, DynKv, Error, OriginRule, authority};
 use crate::fetch::{FetchError, Fetcher};
+use crate::kv::KvStore;
 use crate::sig::SenderKey;
 use crate::sig::verification::{self, Policy, PublishedKey, Request};
 use serde_json::{Value, json};
@@ -28,19 +29,167 @@ pub(super) type KnownKeyFn<D> = Arc<
     dyn Fn(Context<D>, String) -> BoxFuture<'static, Result<Option<KnownKey>, Error>> + Send + Sync,
 >;
 
-pub(super) struct SignedFetch<D> {
+/// How long a sender's key is kept once fetched, unless
+/// [`SignedFetch::key_ttl`] says otherwise.
+pub const DEFAULT_KEY_TTL: Duration = Duration::from_secs(60 * 60);
+
+/// How a federation verifies who signed a request: what it fetches senders'
+/// keys with, and where it keeps them. Given to
+/// [`Builder::signed_fetch`](super::Builder::signed_fetch).
+///
+/// ~~~~ rust
+/// # use ojak::{client::Client, federation::{Context, SignedFetch}, fetch::Fetcher};
+/// # use ojak::{kv::MemoryKvStore, sig::{Scheme, SenderKey}};
+/// # use std::{sync::Arc, time::Duration};
+/// # #[derive(Clone)]
+/// # struct App { key: SenderKey }
+/// # let client = Client::new(Default::default()).unwrap();
+/// let fetcher = Arc::new(Fetcher::new(client, Scheme::DraftCavage));
+/// let keys = SignedFetch::new(fetcher, MemoryKvStore::new())
+///     .key_ttl(Duration::from_secs(600))
+///     .key(|ctx: Context<App>| async move { Ok(Some(ctx.data().key.clone())) });
+/// ~~~~
+pub struct SignedFetch<D> {
     pub(super) fetcher: Arc<Fetcher>,
     pub(super) kv: Arc<dyn DynKv>,
     pub(super) key_ttl: Duration,
     pub(super) key_fetches: KeyFetches,
-    pub(super) key: KeyFn<D>,
+    pub(super) key: Option<KeyFn<D>>,
     pub(super) fetcher_for: Option<FetcherFn<D>>,
     pub(super) kv_for: Option<KvFn<D>>,
     pub(super) known_key: Option<KnownKeyFn<D>>,
     pub(super) key_fetched: Option<KeyFetchedFn<D>>,
 }
 
-impl<D> SignedFetch<D> {
+impl<D> std::fmt::Debug for SignedFetch<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignedFetch")
+            .field("fetcher", &self.fetcher)
+            .field("key_ttl", &self.key_ttl)
+            .field("max_fruitless_key_fetches", &self.key_fetches.max)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<D: 'static> SignedFetch<D> {
+    /// Fetch senders' keys with `fetcher`, unsigned, and keep them in `kv`
+    /// for [`DEFAULT_KEY_TTL`].
+    #[must_use]
+    pub fn new(fetcher: Arc<Fetcher>, kv: impl KvStore) -> Self {
+        Self {
+            fetcher,
+            kv: Arc::new(kv),
+            key_ttl: DEFAULT_KEY_TTL,
+            key_fetches: KeyFetches::new(MAX_FRUITLESS_KEY_FETCHES),
+            key: None,
+            fetcher_for: None,
+            kv_for: None,
+            known_key: None,
+            key_fetched: None,
+        }
+    }
+
+    /// Keep a key for `ttl` once fetched. One that no longer verifies is
+    /// fetched again before then.
+    #[must_use]
+    pub fn key_ttl(mut self, ttl: Duration) -> Self {
+        self.key_ttl = ttl;
+        self
+    }
+
+    /// Sign what is fetched with the key `key` returns, when there is one:
+    /// servers that serve actors only to signed requests, as Mastodon's
+    /// authorized-fetch mode does, answer nothing else. Typically an instance
+    /// actor's, which such a server can fetch without signing in its turn.
+    #[must_use]
+    pub fn key<F, Fut>(mut self, key: F) -> Self
+    where
+        F: Fn(Context<D>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Option<SenderKey>, Error>> + Send + 'static,
+    {
+        self.key = Some(super::boxed(key));
+        self
+    }
+
+    /// Let `max` fetches a minute from one host for a sender's key come to
+    /// nothing, rather than [`MAX_FRUITLESS_KEY_FETCHES`]. A sender on it
+    /// whose key is not held is then answered 503, to try again, until the
+    /// minute is over: anyone can name any number of keys on a server, and
+    /// each is a fetch from it. A fetch that finds the key a request was
+    /// signed with does not count.
+    ///
+    /// The count is this process's, for this federation, whichever instance
+    /// it serves.
+    #[must_use]
+    pub fn max_fruitless_key_fetches(mut self, max: u32) -> Self {
+        self.key_fetches.max = max;
+        self
+    }
+
+    /// The fetcher for a request's data, in place of the one given to
+    /// [`SignedFetch::new`]: an application serving several instances
+    /// fetches with each one's own.
+    #[must_use]
+    pub fn fetcher_for(
+        mut self,
+        fetcher: impl Fn(&D) -> Arc<Fetcher> + Send + Sync + 'static,
+    ) -> Self {
+        self.fetcher_for = Some(Arc::new(fetcher));
+        self
+    }
+
+    /// The key-value store for a request's data, in place of the one given
+    /// to [`SignedFetch::new`]: an application serving several instances
+    /// keeps each one's cached keys and the activities it has seen in that
+    /// instance's own store, such as its own namespace of a shared Redis.
+    #[must_use]
+    pub fn kv_for<K: KvStore>(mut self, kv: impl Fn(&D) -> Arc<K> + Send + Sync + 'static) -> Self {
+        self.kv_for = Some(Arc::new(move |data: &D| -> Arc<dyn DynKv> { kv(data) }));
+        self
+    }
+
+    /// A key the application already holds for a key ID, tried before the
+    /// key-value store and a fetch: an application that stores remote
+    /// actors' keys, as Mastodon's schema does, need not fetch them again. A
+    /// key that does not verify is fetched fresh.
+    #[must_use]
+    pub fn known_key<F, Fut>(mut self, known: F) -> Self
+    where
+        F: Fn(Context<D>, String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Option<KnownKey>, Error>> + Send + 'static,
+    {
+        self.known_key = Some(Arc::new(move |context, key_id| {
+            Box::pin(known(context, key_id))
+        }));
+        self
+    }
+
+    /// See the document of an actor Ojak fetched for its key, once the key
+    /// has verified a request: an application that stores actors stores this
+    /// one, so a new actor's first activity does not fetch it twice.
+    #[must_use]
+    pub fn key_fetched<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(Context<D>, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.key_fetched = Some(Arc::new(move |context, document| {
+            Box::pin(hook(context, document))
+        }));
+        self
+    }
+
+    /// The key to sign a fetch with, for a request.
+    pub(super) async fn signing_key(
+        &self,
+        context: Context<D>,
+    ) -> Result<Option<SenderKey>, Error> {
+        match &self.key {
+            Some(key) => key(context).await,
+            None => Ok(None),
+        }
+    }
+
     /// The fetcher for a request's data.
     pub(super) fn fetcher(&self, data: &D) -> Arc<Fetcher> {
         match &self.fetcher_for {
@@ -239,7 +388,7 @@ impl<T: Into<Unverified>> From<T> for Refusal {
 }
 
 /// How many fetches for keys one host is asked for that come to nothing, in
-/// a minute, unless [`super::Builder::max_fruitless_key_fetches`]
+/// a minute, unless [`SignedFetch::max_fruitless_key_fetches`]
 /// says otherwise.
 pub const MAX_FRUITLESS_KEY_FETCHES: u32 = 100;
 
@@ -799,7 +948,7 @@ pub(super) async fn prove<D: Clone + Send + Sync + 'static>(
         .key_fetches
         .begin_at(&sender, is_leaving(document))?;
 
-    let key = match (settings.key)(context.clone()).await {
+    let key = match settings.signing_key(context.clone()).await {
         Ok(key) => key,
         Err(error) => {
             context.report(&error);
@@ -857,7 +1006,7 @@ pub(super) async fn establish<D: Clone + Send + Sync + 'static>(
     if !matches!(url.scheme(), "http" | "https") {
         return Err(format!("{id} cannot be fetched from its origin"));
     }
-    let key = match (settings.key)(context.clone()).await {
+    let key = match settings.signing_key(context.clone()).await {
         Ok(key) => key,
         Err(error) => {
             context.report(&error);
@@ -925,7 +1074,7 @@ async fn fetch_key<D: Clone + Send + Sync + 'static>(
     let unpublished = || lasting(format!("no key {key_id} published by its actor"));
     let owner = Url::parse(verification::key_owner(key_id))
         .map_err(|error| lasting(format!("{key_id}: {error}")))?;
-    let key = match (settings.key)(context.clone()).await {
+    let key = match settings.signing_key(context.clone()).await {
         Ok(key) => key,
         Err(error) => {
             context.report(&error);
