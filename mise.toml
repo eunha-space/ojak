@@ -32,6 +32,14 @@ run = [
 description = "Format code and docs"
 run = ["cargo fmt", "hongdown --write", "mise fmt"]
 
+[tasks.fuzz]
+description = "Fuzz one target of fuzz/, such as `mise run fuzz request -max_total_time=60`"
+run = "scripts/fuzz.sh"
+
+[tasks.interop]
+description = "Federate examples/group with GoToSocial, Misskey and Lemmy, in containers"
+run = "scripts/interop/run.sh"
+
 [tasks."docs:install"]
 description = "Install the documentation website's dependencies"
 dir = "docs"

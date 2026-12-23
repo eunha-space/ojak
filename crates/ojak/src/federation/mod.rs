@@ -30,7 +30,7 @@ pub use inbox::{
 };
 pub use kinds::{ActorKind, CollectionKind, Kind, ObjectKind};
 pub use nodeinfo::{NodeInfo, Software, Usage};
-pub use signer::{KnownKey, Signing};
+pub use signer::{KnownKey, MAX_FRUITLESS_KEY_FETCHES, Signing};
 
 use crate::fetch::Fetcher;
 use crate::kv::{KvError, KvStore};

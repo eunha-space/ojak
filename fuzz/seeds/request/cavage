@@ -1,0 +1,6 @@
+host: here.example
+date: Tue, 01 Dec 2026 00:00:00 GMT
+digest: SHA-256=RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=
+signature: keyId="https://remote.example/users/bob#main-key",algorithm="hs2019",created=1796083200,expires=1796086800,headers="(request-target) (created) host date digest",signature="AAAA"
+
+{}

@@ -91,13 +91,23 @@ unauthenticated.
     asks: otherwise each forged request would be a fetch from the server it
     claims to be from. For the same reason a key that is not found is not
     looked for again for five minutes, or for one when its server could not be
-    reached. The *sender* is that actor. A
-    fetched key that verifies and came with its actor's document, handed to
-    an application that stores actors (`key_fetched`) and gives their keys
-    back (`known_key`), is left to the application rather than cached as
-    well. A key that does not verify is cached all the same, so that a run of
-    forged requests does not fetch it again. A Multikey marked `revoked`, or
-    whose `expires` has passed, is not used, as FEP-521a has it.
+    reached. Requests can also name a different key each, so after a hundred
+    fetches from one host in a minute that did not find the key they were for
+    (`Builder::max_fruitless_key_fetches`), it is not asked again until the
+    minute is over: a request from it whose key is not held is answered 503
+    with `Retry-After`, and its sender tries again. Fetches that do find it are
+    not counted, so a large server's people are not limited. An actor's
+    `Delete` of itself often comes when its key is gone, so these are counted
+    apart, and a server clearing out accounts holds back nobody else; past
+    their hundred they are answered 202 and handed to `on_unverified`, as any
+    `Delete` that does not verify is. Each process counts for itself. The
+    *sender* is that actor. A fetched key that verifies and came with its
+    actor's document, handed to an application that stores actors
+    (`key_fetched`) and gives their keys back (`known_key`), is left to the
+    application rather than cached as well. A key that does not verify is
+    cached all the same, so that a run of forged requests does not fetch it
+    again. A Multikey marked `revoked`, or whose `expires` has passed, is not
+    used, as FEP-521a has it.
 5.  Failing a signature, an FEP-8b32 integrity proof on the activity
     authenticates it instead, with a key the actor lists in its
     `assertionMethod`, on the actor's origin, and has not revoked or let expire.

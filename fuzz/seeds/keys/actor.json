@@ -1,0 +1,1 @@
+{"id":"https://a.example/","publicKey":{"id":"https://a.example/#k","owner":"https://a.example/","publicKeyPem":"x"},"assertionMethod":[{"id":"https://a.example/#k","type":"Multikey","controller":"https://a.example/","publicKeyMultibase":"z6MkrJVnaZkeFzdQyMZu1cgjg7k1pZZ6pvBQ7XJPt4swbTQ2","expires":"2026-12-01T00:00:00Z"}]}

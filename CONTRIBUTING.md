@@ -96,6 +96,29 @@ Behaviour should generally be tested by feeding an input in and asserting the
 outcome. Tests of pure code should not require real networking, storage, or
 async execution.
 
+### Fuzzing
+
+What Ojak reads from strangers is fuzzed: JSON-LD, signature headers, keys, and
+documents altered after they were signed.  *fuzz/* is laid out for
+[cargo-fuzz], and *scripts/fuzz.sh* runs a target on the stable toolchain:
+
+~~~~ sh
+mise run fuzz request -max_total_time=60
+~~~~
+
+The targets are `json_ld`, `request`, `keys`, `forged_request`, `forged_proof`
+and `forged_linked_data`.  Run the ones that cover what you changed.  When one
+finds something, add a test for it beside the fix.
+
+[cargo-fuzz]: https://rust-fuzz.github.io/book/cargo-fuzz.html
+
+### Other servers
+
+`mise run interop` runs *examples/group* beside GoToSocial, Misskey and Lemmy
+in containers, and has their people join the group, post to it and leave.  It
+needs Docker Compose, OpenSSL and Python, and takes a few minutes, most of them
+waiting for Lemmy.  Run it after changing what Ojak sends, or how it signs.
+
 ### Git pre-commit hook
 
 You can automate the quality checks by registering a Git pre-commit hook. This

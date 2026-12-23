@@ -277,6 +277,13 @@ pub fn compact_with(
 /// IRIs and then written back with the terms ojak's vocabulary types expect.
 /// A term from a context ojak does not ship survives as its full IRI rather
 /// than as the sender's abbreviation, so nothing is silently renamed.
+///
+/// A sender may use a prefix it never defined, `toot:focalPoint` with nothing
+/// saying what `toot` is. To JSON-LD that is an IRI whose scheme is `toot`,
+/// which written back would mean something else, since ojak's context does
+/// define it. The compaction algorithm makes that an error; here it is taken
+/// for what ojak's context says it is, which is what its sender meant, and
+/// is how anyone reading the result would take it.
 pub fn normalize(registry: &Registry, document: &Value) -> Result<Processed, Error> {
     normalize_with(registry, document, Limits::default())
 }
@@ -307,6 +314,7 @@ pub fn normalize_with_cache(
     let unresolved = session.unresolved;
 
     let ojak = ojak_context_processed(registry, limits, cache)?;
+    let expanded = compact::with_prefixes_of(&ojak.active, expanded);
     let mut session = Session::with_cache(registry, cache, limits);
     session.contexts = ojak.charged;
     let context = ojak

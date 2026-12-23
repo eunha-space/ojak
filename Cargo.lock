@@ -1655,6 +1655,7 @@ name = "ojak-example-group"
 version = "0.1.2"
 dependencies = [
  "axum",
+ "chrono",
  "http",
  "ojak",
  "ojak-axum",

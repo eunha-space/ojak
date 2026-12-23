@@ -1966,6 +1966,89 @@ async fn forged_requests_do_not_each_fetch_the_key() {
     assert_eq!(deliver(&federation, &store, request).await, 202);
 }
 
+/// Nor do requests that each name another key: a server is asked for only so
+/// many keys that come to nothing, and is then left alone.
+#[tokio::test]
+async fn made_up_keys_do_not_each_cost_their_server_a_fetch() {
+    let remote = Remote::default();
+    let bob = serve_remote(remote.clone()).await;
+    let federation = federation(|b| b.max_fruitless_key_fetches(5));
+    let store = App::default();
+    let from = |actor: &str, n| {
+        let activity = follow(actor, n);
+        post(
+            "/ap/inbox",
+            &format!("{actor}#main-key"),
+            &activity,
+            &activity,
+        )
+    };
+
+    // However many people its server has, meeting them is not limited.
+    assert_eq!(deliver(&federation, &store, from(&bob, 1)).await, 202);
+    for n in 0..10 {
+        let someone = bob.replace("bob", &format!("someone{n}"));
+        assert_eq!(deliver(&federation, &store, from(&someone, 1)).await, 202);
+    }
+    assert_eq!(remote.fetches.swap(0, Ordering::SeqCst), 11);
+
+    for n in 0..5 {
+        let nobody = bob.replace("bob", &format!("nobody{n}"));
+        let request = forge(from(&nobody, 1));
+        assert_eq!(deliver(&federation, &store, request).await, 401);
+    }
+    let unverified = store.unverified.lock().unwrap().len();
+    for n in 5..20 {
+        let nobody = bob.replace("bob", &format!("nobody{n}"));
+        let request = forge(from(&nobody, 1));
+        assert_eq!(deliver(&federation, &store, request).await, 503);
+    }
+    assert_eq!(remote.fetches.load(Ordering::SeqCst), 5);
+    assert_eq!(store.unverified.lock().unwrap().len(), unverified);
+
+    // Whoever is new there is asked to try again, a Delete included, since
+    // nothing says it is forged; whose key is held is still taken.
+    let carol = bob.replace("bob", "carol");
+    assert_eq!(deliver(&federation, &store, from(&carol, 1)).await, 503);
+    let mut delete = follow(&carol, 2);
+    delete["type"] = json!("Delete");
+    let request = post("/ap/inbox", &format!("{carol}#main-key"), &delete, &delete);
+    assert_eq!(deliver(&federation, &store, request).await, 503);
+    assert_eq!(deliver(&federation, &store, from(&bob, 2)).await, 202);
+}
+
+/// A server clearing out its accounts sends a `Delete` for each, whose key went
+/// with it. That does not hold back the rest of its people, nor is it asked to
+/// send them again.
+#[tokio::test]
+async fn a_server_clearing_out_accounts_does_not_use_up_its_fetches() {
+    let remote = Remote::default();
+    let bob = serve_remote(remote.clone()).await;
+    let federation = federation(|b| b.max_fruitless_key_fetches(5));
+    let store = App::default();
+    for n in 0..20 {
+        let gone = bob.replace("/users/bob", &format!("/gone/{n}"));
+        let mut delete = follow(&gone, 1);
+        delete["type"] = json!("Delete");
+        delete["object"] = json!(gone);
+        let request = post("/ap/inbox", &format!("{gone}#main-key"), &delete, &delete);
+        assert_eq!(deliver(&federation, &store, request).await, 202);
+    }
+    // The application hears of every one, dropped as they are.
+    assert_eq!(store.unverified.lock().unwrap().len(), 20);
+    assert!(store.seen().is_empty());
+
+    let activity = follow(&bob, 1);
+    let request = post(
+        "/ap/inbox",
+        &format!("{bob}#main-key"),
+        &activity,
+        &activity,
+    );
+    assert_eq!(deliver(&federation, &store, request).await, 202);
+    assert_eq!(store.seen().len(), 1);
+}
+
 /// A key the application holds from before it was rotated is replaced by the
 /// one its actor publishes now.
 #[tokio::test]

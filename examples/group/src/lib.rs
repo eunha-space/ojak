@@ -12,8 +12,8 @@
 use ojak::client::{Client, ClientConfig};
 use ojak::deliverer::{Deliverer, DelivererConfig};
 use ojak::federation::{
-    ActorKind, ActorRef, Context, Error, Federation, Found, InboxWorker, PublicKey, Received,
-    with_keys,
+    ActorKind, ActorRef, Collection, CollectionKind, Context, Error, Federation, First, Found,
+    InboxWorker, Page, PublicKey, Received, with_keys,
 };
 use ojak::fetch::Fetcher;
 use ojak::kv::MemoryKvStore;
@@ -28,6 +28,11 @@ use url::Url;
 
 /// The one kind of actor here, of which there is one.
 pub const GROUP: ActorKind = ActorKind::new("group");
+
+/// What every actor has to have, and some servers will not take a group
+/// without: Lemmy wants both.
+pub const OUTBOX: CollectionKind = CollectionKind::new("outbox");
+pub const FOLLOWERS: CollectionKind = CollectionKind::new("followers");
 
 const PUBLIC: [&str; 3] = [
     "https://www.w3.org/ns/activitystreams#Public",
@@ -132,6 +137,13 @@ fn federation(
             Ok::<_, Error>(ours.then(|| ActorRef::new(GROUP, name)))
         })
         .inbox(GROUP, "/groups/{name}/inbox")
+        // What it announced is not kept, so there is none of it to list.
+        .collection(OUTBOX, "/groups/{name}/outbox", counted(|_| 0))
+        .collection(
+            FOLLOWERS,
+            "/groups/{name}/followers",
+            counted(|group| group.members().len()),
+        )
         .shared_inbox("/inbox")
         .inbox_queue(|group: &App| Some(group.inbox.clone()))
         // Remote keys are kept for an hour, and their owners asked again
@@ -149,6 +161,17 @@ fn federation(
         .build()
 }
 
+/// A collection of the group's that says how much is in it, and not what.
+fn counted(count: fn(&Group) -> usize) -> Collection<App> {
+    Collection::new(|ctx: Context<App>, name: String, _| async move {
+        Ok::<_, Error>((name == ctx.data().config.name).then(Page::default))
+    })
+    .count(
+        move |ctx: Context<App>, _| async move { Ok::<_, Error>(Some(count(ctx.data()) as u64)) },
+    )
+    .first_cursor(|_, _| async { Ok::<_, Error>(Some(First::Hidden)) })
+}
+
 /// The group, as a `Group`.
 async fn group(ctx: Context<App>, name: String) -> Result<Found<Value>, Error> {
     if name != ctx.data().config.name {
@@ -159,6 +182,8 @@ async fn group(ctx: Context<App>, name: String) -> Result<Found<Value>, Error> {
         "type": "Group",
         "preferredUsername": name,
         "inbox": ctx.inbox_uri(GROUP, &name).as_str(),
+        "outbox": ctx.collection_uri(OUTBOX, &name).as_str(),
+        "followers": ctx.collection_uri(FOLLOWERS, &name).as_str(),
         "endpoints": {"sharedInbox": ctx.shared_inbox_uri().as_str()},
     });
     let keys = ctx.actor_keys(&ActorRef::new(GROUP, name)).await?;
@@ -251,7 +276,11 @@ async fn create(ctx: Context<App>, create: Received<Create>) -> Result<(), Error
         "type": "Announce",
         "actor": us.as_str(),
         "object": id,
+        // GoToSocial takes one without a date to be from the year 1, and so
+        // shows it to nobody.
+        "published": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         "to": [PUBLIC[0]],
+        "cc": [ctx.collection_uri(FOLLOWERS, &group.config.name).as_str()],
     });
     group
         .deliverer

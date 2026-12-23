@@ -12,6 +12,7 @@ ojak = { path = "../../crates/ojak" }
 ojak-axum = { path = "../../crates/ojak-axum" }
 ojak-vocab = { path = "../../crates/ojak-vocab" }
 axum = "0.8"
+chrono.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 url.workspace = true

@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     Error,
-    context::{ActiveContext, Session, TermDefinition, TypeMapping, process},
+    context::{ActiveContext, Session, TermDefinition, TypeMapping, expand_iri, process},
 };
 
 /// The terms of an active context, indexed by the IRI they expand to.
@@ -145,6 +145,52 @@ fn keyword_alias<'a>(inverse: &Inverse<'a>, keyword: &'a str) -> &'a str {
         .map(|(name, _)| *name)
         .min_by_key(|name| (name.len(), *name))
         .unwrap_or(keyword)
+}
+
+/// `expanded`, with each IRI that `active` would read as a compact one, its
+/// scheme being a prefix there, replaced by the IRI that it reads as.
+pub(crate) fn with_prefixes_of(active: &ActiveContext, expanded: Value) -> Value {
+    let iri = |iri: String| match iri.split_once(':') {
+        Some((prefix, suffix))
+            if !suffix.starts_with("//") && active.term(prefix).is_some_and(|term| term.prefix) =>
+        {
+            expand_iri(active, &iri, false, false).unwrap_or(iri)
+        }
+        _ => iri,
+    };
+    match expanded {
+        Value::Array(items) => items
+            .into_iter()
+            .map(|item| with_prefixes_of(active, item))
+            .collect(),
+        Value::Object(members) => {
+            let mut result = Map::new();
+            for (key, value) in members {
+                let (key, value) = match (key.as_str(), value) {
+                    ("@id" | "@type", Value::String(value)) => (key, Value::String(iri(value))),
+                    ("@type", Value::Array(types)) => {
+                        let types = types.into_iter().map(|kind| match kind {
+                            Value::String(kind) => Value::String(iri(kind)),
+                            other => other,
+                        });
+                        (key, types.collect())
+                    }
+                    ("@list" | "@set", value) => (key, with_prefixes_of(active, value)),
+                    (keyword, value) if keyword.starts_with('@') => (key, value),
+                    (_, value) => (iri(key), with_prefixes_of(active, value)),
+                };
+                // Two spellings of one property are one property.
+                match (result.get_mut(&key), value) {
+                    (Some(Value::Array(held)), Value::Array(more)) => held.extend(more),
+                    (_, value) => {
+                        result.insert(key, value);
+                    }
+                }
+            }
+            Value::Object(result)
+        }
+        other => other,
+    }
 }
 
 /// Compact an expanded document against `active`, attaching `context`.

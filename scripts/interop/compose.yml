@@ -1,0 +1,70 @@
+# examples/group beside servers that are not Mastodon, for run.sh, which
+# writes the configuration and the certificates this mounts.
+#
+# Everyone is on 443 under a name of their own, as they would be anywhere:
+# several of them look an actor up by its host and drop the port.
+name: ojak-interop
+services:
+  proxy:
+    image: caddy:2-alpine
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./certs:/certs:ro"]
+    ports: ["127.0.0.1:3443:443"]
+    networks:
+      default:
+        aliases: [group.test, gts.test, misskey.test, lemmy.test]
+
+  group:
+    image: debian:trixie-slim
+    command: /work/ojak-example-group
+    environment:
+      GROUP_ORIGIN: https://group.test
+      GROUP_KEY: /work/certs/group.pem
+      GROUP_PUBLIC_KEY: /work/certs/group.pub.pem
+      GROUP_LISTEN: 0.0.0.0:8080
+      GROUP_ALLOW_PRIVATE: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      SSL_CERT_FILE: /work/certs/bundle.crt
+    volumes: ["./:/work:ro"]
+
+  gts:
+    image: superseriousbusiness/gotosocial:0.22.6
+    environment:
+      GTS_HOST: gts.test
+      GTS_DB_TYPE: sqlite
+      GTS_DB_ADDRESS: /gotosocial/storage/sqlite.db
+      GTS_LETSENCRYPT_ENABLED: "false"
+      GTS_HTTP_CLIENT_ALLOW_IPS: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      GTS_TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      GTS_LOG_LEVEL: info
+      SSL_CERT_FILE: /certs/bundle.crt
+    volumes: ["./certs:/certs:ro", "gts:/gotosocial/storage"]
+
+  db:
+    image: postgres:18
+    environment: {POSTGRES_PASSWORD: interop}
+    volumes: ["./databases.sql:/docker-entrypoint-initdb.d/databases.sql:ro"]
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U postgres -d lemmy -c 'SELECT 1'"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+
+  misskey:
+    image: misskey/misskey:2026.12.0
+    depends_on: {db: {condition: service_healthy}}
+    environment: {NODE_EXTRA_CA_CERTS: /certs/ca.pem}
+    volumes: ["./misskey.yml:/misskey/.config/default.yml:ro", "./certs:/certs:ro"]
+
+  lemmy:
+    image: dessalines/lemmy:0.19.22
+    depends_on: {db: {condition: service_healthy}}
+    environment:
+      RUST_LOG: warn,lemmy_server=info,activitypub_federation=debug,lemmy_apub=debug
+      SSL_CERT_FILE: /certs/bundle.crt
+      DANGER_FEDERATION_ALLOW_LOCAL_IP: "true"
+      # It otherwise looks for servers to send to once a minute.
+      LEMMY_TEST_FAST_FEDERATION: "true"
+    volumes: ["./lemmy.hjson:/config/config.hjson:ro", "./certs:/certs:ro"]
+
+volumes: {gts: {}}

@@ -12,8 +12,9 @@ use crate::fetch::{FetchError, Fetcher};
 use crate::sig::SenderKey;
 use crate::sig::verification::{self, Policy, PublishedKey, Request};
 use serde_json::{Value, json};
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use url::Url;
 
 type KeyFn<D> =
@@ -31,6 +32,7 @@ pub(super) struct SignedFetch<D> {
     pub(super) fetcher: Arc<Fetcher>,
     pub(super) kv: Arc<dyn DynKv>,
     pub(super) key_ttl: Duration,
+    pub(super) key_fetches: KeyFetches,
     pub(super) key: KeyFn<D>,
     pub(super) fetcher_for: Option<FetcherFn<D>>,
     pub(super) kv_for: Option<KvFn<D>>,
@@ -186,29 +188,169 @@ pub(super) async fn verify<D: Clone + Send + Sync + 'static>(context: &Context<D
     if !signed {
         return Signing::Unsigned;
     }
-    match authenticate_signed(context, b"", None).await {
+    match authenticate_signed(context, b"", None, false).await {
         Ok(signer) => Signing::Verified(signer),
         Err(Refusal::Blocked(host)) => Signing::Blocked(host),
-        Err(Refusal::Invalid(why)) => Signing::Invalid(why),
+        Err(Refusal::Invalid(why)) => Signing::Invalid(why.to_string()),
     }
 }
 
-/// Why a signature was not taken.
+/// Why a signature or a proof was not taken.
+#[derive(Debug, Default)]
+pub(super) struct Unverified {
+    why: String,
+    /// Whether that is only for now: its key was not looked for, since
+    /// [`KeyFetches`] has no more fetches from its host to give.
+    pub(super) held_back: bool,
+}
+
+impl std::fmt::Display for Unverified {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl From<String> for Unverified {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            held_back: false,
+        }
+    }
+}
+
+impl From<&str> for Unverified {
+    fn from(why: &str) -> Self {
+        why.to_owned().into()
+    }
+}
+
+/// Why a signature was not taken, or its key not looked for.
 enum Refusal {
     /// Its key is on a blocked host.
     Blocked(String),
-    Invalid(String),
+    Invalid(Unverified),
 }
 
-impl From<String> for Refusal {
-    fn from(why: String) -> Self {
-        Self::Invalid(why)
+impl<T: Into<Unverified>> From<T> for Refusal {
+    fn from(why: T) -> Self {
+        Self::Invalid(why.into())
     }
 }
 
-impl From<&str> for Refusal {
-    fn from(why: &str) -> Self {
-        Self::Invalid(why.to_owned())
+/// How many fetches for keys one host is asked for that come to nothing, in
+/// a minute, unless [`super::Builder::max_fruitless_key_fetches`]
+/// says otherwise.
+pub const MAX_FRUITLESS_KEY_FETCHES: u32 = 100;
+
+/// How long fetches that came to nothing count against their host.
+const FRUITLESS_FOR: Duration = Duration::from_secs(60);
+
+/// Fetches for keys that came to nothing, by the host they were from.
+///
+/// Anyone can sign a request with a key ID they made up, or with a real
+/// actor's and no right to it, and each new one is a fetch from the server it
+/// names: enough of them, sent to enough servers, are an attack on that one.
+/// What is remembered of each key does not help when no two are the same, so
+/// the host's are counted. One that finds the key that was looked for is not,
+/// so however many people a large server has, meeting them is not limited.
+///
+/// The one kind of genuine request whose key is often not there to be found is
+/// an actor's own `Delete`, sent when it is already gone, and a server that
+/// clears out its accounts sends one for each. Those have a count to
+/// themselves, as large, so that they do not hold back anyone else there.
+///
+/// Counted in this process, for each federation.
+pub(super) struct KeyFetches {
+    pub(super) max: u32,
+    hosts: Mutex<HashMap<Counted, (Instant, u32)>>,
+}
+
+/// A host, and whether what is counted is for actors deleting themselves.
+type Counted = (String, bool);
+
+/// Whether `document` is an actor's `Delete` of itself.
+pub(super) fn is_leaving(document: &Value) -> bool {
+    let id = |value: &Value| {
+        value
+            .as_str()
+            .or_else(|| value.get("id").and_then(Value::as_str))
+            .map(str::to_owned)
+    };
+    document.get("type").and_then(Value::as_str) == Some("Delete")
+        && document.get("object").and_then(id).is_some()
+        && document.get("object").and_then(id) == document.get("actor").and_then(id)
+}
+
+/// One fetch from a host, counted as having come to nothing until it is said
+/// not to have.
+struct KeyFetch<'a> {
+    fetches: &'a KeyFetches,
+    counted: Counted,
+    began: Instant,
+}
+
+impl KeyFetches {
+    /// How many hosts are counted for at most: anyone can name another.
+    const HOSTS: usize = 16_384;
+
+    pub(super) fn new(max: u32) -> Self {
+        Self {
+            max,
+            hosts: Mutex::default(),
+        }
+    }
+
+    /// Fetch from `host` once more, if it is to be asked again now.
+    /// `leaving` when it is for an actor deleting itself.
+    fn begin(&self, host: &str, leaving: bool, now: Instant) -> Option<KeyFetch<'_>> {
+        let counted = (host.to_owned(), leaving);
+        let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        if hosts.len() >= Self::HOSTS && !hosts.contains_key(&counted) {
+            hosts.retain(|_, (began, _)| now.duration_since(*began) < FRUITLESS_FOR);
+            if hosts.len() >= Self::HOSTS {
+                hosts.clear();
+            }
+        }
+        let (began, count) = hosts.entry(counted.clone()).or_insert((now, 0));
+        if now.duration_since(*began) >= FRUITLESS_FOR {
+            (*began, *count) = (now, 0);
+        }
+        if *count >= self.max {
+            return None;
+        }
+        *count += 1;
+        Some(KeyFetch {
+            fetches: self,
+            counted,
+            began: *began,
+        })
+    }
+
+    /// [`KeyFetches::begin`] from the host of `url`, or why not.
+    fn begin_at(&self, url: &Url, leaving: bool) -> Result<KeyFetch<'_>, Unverified> {
+        let host = url.host_str().unwrap_or_default();
+        self.begin(host, leaving, Instant::now())
+            .ok_or_else(|| Unverified {
+                why: format!("too many keys looked for on {host} were not there"),
+                held_back: true,
+            })
+    }
+}
+
+impl KeyFetch<'_> {
+    /// It found the key it was for.
+    fn bore_fruit(self) {
+        let mut hosts = self
+            .fetches
+            .hosts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((began, count)) = hosts.get_mut(&self.counted)
+            && *began == self.began
+        {
+            *count = count.saturating_sub(1);
+        }
     }
 }
 
@@ -219,11 +361,14 @@ pub(super) async fn authenticate<D: Clone + Send + Sync + 'static>(
     context: &Context<D>,
     body: &[u8],
     actor: &str,
-) -> Result<Url, String> {
-    authenticate_signed(context, body, Some(actor))
+    leaving: bool,
+) -> Result<Url, Unverified> {
+    authenticate_signed(context, body, Some(actor), leaving)
         .await
         .map_err(|refusal| match refusal {
-            Refusal::Blocked(host) => format!("signed with a key on {host}, which is blocked"),
+            Refusal::Blocked(host) => {
+                format!("signed with a key on {host}, which is blocked").into()
+            }
             Refusal::Invalid(why) => why,
         })
 }
@@ -277,6 +422,7 @@ async fn authenticate_signed<D: Clone + Send + Sync + 'static>(
     context: &Context<D>,
     body: &[u8],
     actor: Option<&str>,
+    leaving: bool,
 ) -> Result<Url, Refusal> {
     let settings = context
         .inner
@@ -348,7 +494,7 @@ async fn authenticate_signed<D: Clone + Send + Sync + 'static>(
                 }
             }
         }
-        match find_key(context, settings, &signature.key_id, |key| {
+        match find_key(context, settings, &signature.key_id, leaving, |key| {
             checked.iter().any(|candidate| {
                 candidate.key_id == signature.key_id
                     && verification::verify_at(candidate, &request, key.as_key(), scheme).is_ok()
@@ -365,6 +511,9 @@ async fn authenticate_signed<D: Clone + Send + Sync + 'static>(
             Ok(signer) => {
                 forwarder.get_or_insert(signer);
             }
+            // One held back may yet verify, which is what is to be said of
+            // the request, whatever its other signatures came to.
+            Err(_) if matches!(&last, Refusal::Invalid(last) if last.held_back) => {}
             Err(error) => last = error.into(),
         }
     }
@@ -378,8 +527,9 @@ async fn find_key<D: Clone + Send + Sync + 'static>(
     context: &Context<D>,
     settings: &SignedFetch<D>,
     key_id: &str,
+    leaving: bool,
     check: impl Fn(&PublishedKey) -> bool,
-) -> Result<Url, String> {
+) -> Result<Url, Unverified> {
     // A key the application holds is tried first; one that does not verify
     // is fetched fresh below.
     let mut held = false;
@@ -407,7 +557,7 @@ async fn find_key<D: Clone + Send + Sync + 'static>(
                 held = true;
             }
             None if cached == NO_KEY => {
-                return Err(format!("no key {key_id} when last looked for"));
+                return Err(format!("no key {key_id} when last looked for").into());
             }
             None => {}
         },
@@ -418,6 +568,8 @@ async fn find_key<D: Clone + Send + Sync + 'static>(
         return Err("the signature does not verify".into());
     }
 
+    let url = Url::parse(key_id).map_err(|error| format!("{key_id}: {error}"))?;
+    let fetch = settings.key_fetches.begin_at(&url, leaving)?;
     let published = match fetch_key(context, settings, key_id).await {
         Ok(published) => published,
         Err(NoKey { why, lasting }) => {
@@ -428,10 +580,13 @@ async fn find_key<D: Clone + Send + Sync + 'static>(
                     context.report(&Error::from(error));
                 }
             }
-            return Err(why);
+            return Err(why.into());
         }
     };
     let verified = check(&published.key);
+    if verified {
+        fetch.bore_fruit();
+    }
     // A verified key that came with its actor's document, handed to an
     // application that stores actors and gives their keys back through
     // `known_key`, is the application's to keep. Caching it here as well held
@@ -528,11 +683,18 @@ pub(super) async fn verify_linked_data<D: Clone + Send + Sync + 'static>(
         chrono::Utc::now().timestamp(),
     )
     .map_err(|error| error.to_string())?;
-    let signer = find_key(context, settings, signed.creator(), |key| match key {
-        PublishedKey::RsaPem(pem) => signed.verify(pem).is_ok(),
-        _ => false,
-    })
-    .await?;
+    let signer = find_key(
+        context,
+        settings,
+        signed.creator(),
+        is_leaving(document),
+        |key| match key {
+            PublishedKey::RsaPem(pem) => signed.verify(pem).is_ok(),
+            _ => false,
+        },
+    )
+    .await
+    .map_err(|unverified| unverified.to_string())?;
     if signer.as_str() != actor {
         return Err(format!("signed by {signer}, not {actor}"));
     }
@@ -548,7 +710,7 @@ pub(super) async fn prove<D: Clone + Send + Sync + 'static>(
     context: &Context<D>,
     document: &Value,
     actor: &str,
-) -> Result<(Url, Value), String> {
+) -> Result<(Url, Value), Unverified> {
     use crate::sig::integrity;
 
     let settings = context
@@ -569,9 +731,7 @@ pub(super) async fn prove<D: Clone + Send + Sync + 'static>(
         .take(crate::portable::MAX_PROOFS)
         .collect();
     if proofs.is_empty() {
-        return Err(format!(
-            "no usable integrity proof by a key on {actor}'s origin"
-        ));
+        return Err(format!("no usable integrity proof by a key on {actor}'s origin").into());
     }
     let sender = Url::parse(actor).map_err(|error| error.to_string())?;
     // A key the application holds first, as for a signature.
@@ -620,7 +780,7 @@ pub(super) async fn prove<D: Clone + Send + Sync + 'static>(
     let mut why = format!("{actor}'s keys were just fetched, and the proof is by none of them");
     match kv.get(&cache_key).await {
         Ok(Some(cached)) if cached == NO_KEY => {
-            return Err(format!("{actor} could not be fetched when last tried"));
+            return Err(format!("{actor} could not be fetched when last tried").into());
         }
         Ok(Some(listed)) => {
             match check(&listed) {
@@ -633,8 +793,11 @@ pub(super) async fn prove<D: Clone + Send + Sync + 'static>(
         Err(error) => context.report(&Error::from(error)),
     }
     if held && !may_refresh(context, &kv, actor).await {
-        return Err(why);
+        return Err(why.into());
     }
+    let fetch = settings
+        .key_fetches
+        .begin_at(&sender, is_leaving(document))?;
 
     let key = match (settings.key)(context.clone()).await {
         Ok(key) => key,
@@ -666,7 +829,9 @@ pub(super) async fn prove<D: Clone + Send + Sync + 'static>(
         context.report(&Error::from(error));
     }
     let fetched = fetched.map_err(|error| error.to_string())?;
-    check(&fetched.json).map(|covered| (sender, covered))
+    let covered = check(&fetched.json)?;
+    fetch.bore_fruit();
+    Ok((sender, covered))
 }
 
 /// Fetch an activity forwarded by a server other than its actor's from
@@ -788,4 +953,53 @@ async fn fetch_key<D: Clone + Send + Sync + 'static>(
         actor: Url::parse(&document.id).map_err(|_| unpublished())?,
         document: Some(document.json),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_is_asked_again_when_its_minute_is_over() {
+        let fetches = KeyFetches::new(2);
+        let start = Instant::now();
+        assert!(fetches.begin("a.example", false, start).is_some());
+        assert!(fetches.begin("a.example", false, start).is_some());
+        assert!(fetches.begin("a.example", false, start).is_none());
+        assert!(fetches.begin("b.example", false, start).is_some());
+        let later = start + FRUITLESS_FOR;
+        assert!(fetches.begin("a.example", false, later).is_some());
+    }
+
+    #[test]
+    fn a_fetch_that_found_its_key_is_not_counted() {
+        let fetches = KeyFetches::new(1);
+        let start = Instant::now();
+        for _ in 0..10 {
+            fetches
+                .begin("a.example", false, start)
+                .unwrap()
+                .bore_fruit();
+        }
+        // One from the minute before takes nothing from this one's count.
+        let old = fetches.begin("a.example", false, start).unwrap();
+        let later = start + FRUITLESS_FOR;
+        assert!(fetches.begin("a.example", false, later).is_some());
+        old.bore_fruit();
+        assert!(fetches.begin("a.example", false, later).is_none());
+    }
+
+    #[test]
+    fn hosts_made_up_do_not_fill_the_memory() {
+        let fetches = KeyFetches::new(1);
+        let start = Instant::now();
+        for n in 0..KeyFetches::HOSTS + 10 {
+            assert!(
+                fetches
+                    .begin(&format!("{n}.example"), false, start)
+                    .is_some()
+            );
+        }
+        assert!(fetches.hosts.lock().unwrap().len() <= KeyFetches::HOSTS);
+    }
 }

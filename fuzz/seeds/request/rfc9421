@@ -1,0 +1,6 @@
+host: here.example
+content-digest: sha-256=:RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=:
+signature-input: sig1=("@method" "@target-uri" "content-digest" "host";sf);created=1796083200;expires=1796086800;keyid="https://remote.example/users/bob#main-key";alg="ed25519", sig2=("@path" "@query" "@authority");keyid="x"
+signature: sig1=:AAAA:, sig2=:AAAA:
+
+{}

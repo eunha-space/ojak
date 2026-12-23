@@ -1,0 +1,71 @@
+[package]
+name = "ojak-fuzz"
+description = "Fuzz targets for what ojak reads from strangers"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ojak-jsonld = { path = "../crates/ojak-jsonld" }
+ojak-sig = { path = "../crates/ojak-sig" }
+serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
+
+# Not a member of the workspace: it builds only with a fuzzer's flags.
+[workspace]
+
+[profile.release]
+debug = 1
+debug-assertions = true
+overflow-checks = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[[bin]]
+name = "json_ld"
+path = "fuzz_targets/json_ld.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request"
+path = "fuzz_targets/request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "forged_request"
+path = "fuzz_targets/forged_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "forged_proof"
+path = "fuzz_targets/forged_proof.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "forged_linked_data"
+path = "fuzz_targets/forged_linked_data.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keys"
+path = "fuzz_targets/keys.rs"
+test = false
+doc = false
+bench = false

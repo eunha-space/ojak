@@ -303,3 +303,30 @@ fn a_quote_authorization_reads_the_same_from_gotosocial_and_mastodon() {
         json!([format!("{gts}QuoteAuthorization")])
     );
 }
+
+/// A prefix the sender forgot to define means what ojak's context says, and
+/// not one thing the first time a document is read and another the second.
+#[test]
+fn a_prefix_left_undefined_is_read_as_ojaks() {
+    let registry = Registry::bundled();
+    let document = json!({
+        "@context": ["https://www.w3.org/ns/activitystreams", {
+            "focalPoint": {"@container": "@list", "@id": "toot:focalPoint"},
+        }],
+        "id": "https://a.example/3",
+        "type": ["Note", "toot:Emoji"],
+        "to": "as:Public",
+        "attachment": {"type": "Document", "focalPoint": [0.5, -0.5]},
+        "schema:value": "one",
+        "http://schema.org#value": "two",
+        "did:key": "left alone",
+    });
+    let once = ojak_jsonld::normalize(&registry, &document).unwrap();
+    let once = once.document();
+    assert_eq!(once["attachment"]["focalPoint"], json!([0.5, -0.5]));
+    assert_eq!(once["type"], json!(["Note", "Emoji"]));
+    assert_eq!(once["value"].as_array().unwrap().len(), 2);
+    assert_eq!(once["did:key"], "left alone");
+    let twice = ojak_jsonld::normalize(&registry, once).unwrap();
+    assert_eq!(once, twice.document());
+}

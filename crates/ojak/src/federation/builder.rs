@@ -272,12 +272,34 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
             fetcher,
             kv: Arc::new(kv),
             key_ttl,
+            key_fetches: signer::KeyFetches::new(signer::MAX_FRUITLESS_KEY_FETCHES),
             key: boxed(key),
             fetcher_for: None,
             kv_for: None,
             known_key: None,
             key_fetched: None,
         });
+        self
+    }
+
+    /// Let `max` fetches a minute from one host for a sender's key come to
+    /// nothing, rather than
+    /// [`MAX_FRUITLESS_KEY_FETCHES`]. A sender on it whose
+    /// key is not held is then answered 503, to try again, until the minute is
+    /// over: anyone can name any number of keys on a server, and each is a
+    /// fetch from it. A fetch that finds the key a request was signed with does
+    /// not count. Call after `signed_fetch`.
+    ///
+    /// The count is this process's, for this federation, whichever instance it
+    /// serves.
+    #[must_use]
+    pub fn max_fruitless_key_fetches(mut self, max: u32) -> Self {
+        match &mut self.signed_fetch {
+            Some(settings) => settings.key_fetches.max = max,
+            None => self
+                .errors
+                .push("max_fruitless_key_fetches before signed_fetch".into()),
+        }
         self
     }
 

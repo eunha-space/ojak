@@ -873,7 +873,8 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
             }
         }
     } else {
-        let signed = signer::authenticate(&context, body, &actor).await;
+        let signed =
+            signer::authenticate(&context, body, &actor, signer::is_leaving(&document)).await;
         // The signer is the actor itself, or it passed the activity on, as
         // Mastodon takes any other signer, on the actor's server or not, for
         // one (`ProcessCollectionService#different_actor?`, which then wants
@@ -960,6 +961,15 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
                     }
                     Err(unproven) => {
                         let unsigned = signed.err().unwrap_or_default();
+                        // Nothing is known against it: whoever sent it is to
+                        // try again when its server may be asked for its key.
+                        // An actor deleting itself has most likely left none,
+                        // and is answered as below.
+                        if (unsigned.held_back || unproven.held_back)
+                            && !signer::is_leaving(&document)
+                        {
+                            return try_again(&format!("signature: {unsigned}; proof: {unproven}"));
+                        }
                         if let Some(hook) = &inner.on_unverified {
                             hook(context.clone(), document.clone()).await;
                         }
@@ -1255,7 +1265,12 @@ const HANDLING_FOR: Duration = Duration::from_secs(300);
 /// The answer to an activity another request is handling: to be sent again,
 /// since that request may yet fail.
 fn being_handled() -> http::Response<Vec<u8>> {
-    let mut response = status(StatusCode::SERVICE_UNAVAILABLE, "already being handled");
+    try_again("already being handled")
+}
+
+/// Asks the sender for what it sent again, in a minute.
+fn try_again(why: &str) -> http::Response<Vec<u8>> {
+    let mut response = status(StatusCode::SERVICE_UNAVAILABLE, why);
     response
         .headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
