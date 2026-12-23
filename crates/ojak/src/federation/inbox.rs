@@ -22,7 +22,7 @@ use ojak_vocab::loss::{self, Loss};
 use serde_json::{Value, json};
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
 
 /// The largest activity an inbox reads.
@@ -260,6 +260,13 @@ pub(super) fn actor_of(document: &Value) -> Option<&str> {
     }
 }
 
+/// An activity's `id`, in either spelling of the keyword.
+fn id_of(document: &Value) -> Option<&str> {
+    ["id", "@id"]
+        .iter()
+        .find_map(|key| document.get(*key).and_then(Value::as_str))
+}
+
 /// The IRIs a property names: strings, and objects' `id`s.
 fn ids(value: Option<&Value>) -> Vec<&str> {
     match value {
@@ -475,7 +482,18 @@ fn readings(
         Some(read) => prepare(read, sender, true)?,
         None => prepare(document, sender, as_written)?,
     };
-    let mut vouched = read.unwrap_or(document).clone();
+    // The inbox went on who the activity as written says sent it, and which
+    // it says it is. A `@context` can make the same keys say something else to
+    // a JSON-LD reader, and a listener reads the reading, so one that says
+    // otherwise is refused: it would name an actor nobody authenticated.
+    let written = read.unwrap_or(document);
+    if actor_of(&normalized) != actor_of(written) {
+        return Err("as JSON-LD reads it, it is by another actor".into());
+    }
+    if id_of(&normalized) != id_of(written) {
+        return Err("as JSON-LD reads it, it is another activity".into());
+    }
+    let mut vouched = written.clone();
     reduce(&mut vouched, sender);
     Ok((normalized, vouched))
 }
@@ -765,10 +783,17 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
     let portable = ApUri::parse(&actor);
 
     // A request signed with a key on a blocked server is refused, 403, before
-    // the key is looked for, as Mastodon's `keypair_from_key_id` refuses it,
-    // and with the body its `require_actor_signature!` renders.
+    // the key is looked for, as Mastodon's `keypair_from_key_id` refuses it;
+    // for an application that answers `like_mastodon`, with the body its
+    // `require_actor_signature!` renders.
     if portable.is_none() {
         match signer::blocked_key_id(&context, body).await {
+            Ok(Some(_)) if !inner.mastodon_refusals => {
+                return status(
+                    StatusCode::FORBIDDEN,
+                    "signed with a key on a server that is blocked here",
+                );
+            }
             Ok(Some(key_id)) => {
                 let mut response = empty(StatusCode::FORBIDDEN);
                 *response.body_mut() =
@@ -1108,17 +1133,31 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
         }
         _ => None,
     };
-    if let (Some(seen), Some(settings)) = (seen, &inner.signed_fetch) {
-        match settings
-            .kv(context.data())
-            .insert(seen, Value::Bool(true), Some(SEEN_FOR))
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                report.disposition = InboxDisposition::Duplicate;
-                return accepted();
-            }
+    // It is claimed while it is handled, and marked done only once it has
+    // been. The claim lapses by itself, since nothing may be left to give it
+    // back: a sender that hangs up cancels the request, listener and all, and
+    // a process can stop. Until it lapses, a repeat is told to come back
+    // rather than that it was accepted, which it may never be.
+    let marks = inner
+        .signed_fetch
+        .as_ref()
+        .map(|settings| settings.kv(context.data()));
+    let mut claimed = None;
+    if let (Some(seen), Some(kv)) = (seen, &marks) {
+        match kv.insert(seen, json!(HANDLING), Some(HANDLING_FOR)).await {
+            Ok(true) => claimed = Some((seen, kv)),
+            Ok(false) => match kv.get(seen).await {
+                Ok(Some(mark)) if mark != HANDLING => {
+                    report.disposition = InboxDisposition::Duplicate;
+                    return accepted();
+                }
+                // Still being handled, or its claim has just lapsed.
+                Ok(_) => return being_handled(),
+                Err(error) => {
+                    context.report(&Error::from(error));
+                    return being_handled();
+                }
+            },
             Err(error) => context.report(&Error::from(error)),
         }
     }
@@ -1159,7 +1198,8 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
             let listener = listener_for(&inner, &normalized)
                 .expect("found above")
                 .clone();
-            listener(
+            listen(
+                &listener,
                 context.clone(),
                 Incoming {
                     normalized,
@@ -1174,8 +1214,16 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
             .await
         }
     };
+    let done = async || {
+        if let Some((seen, kv)) = &claimed
+            && let Err(error) = kv.set(seen, Value::Bool(true), Some(SEEN_FOR)).await
+        {
+            context.report(&Error::from(error));
+        }
+    };
     match outcome {
         Ok(()) => {
+            done().await;
             report.disposition = disposition;
             accepted()
         }
@@ -1184,16 +1232,56 @@ async fn receive_at<D: Clone + Send + Sync + 'static>(
             if error.is_permanent() {
                 // Sending it again would fail the same way: accepted, and
                 // seen, so that a retry is not processed either.
+                done().await;
                 report.disposition = disposition;
                 return accepted();
             }
             // Not processed, so not seen: the sender's retry is processed.
-            if let (Some(seen), Some(settings)) = (seen, &inner.signed_fetch) {
-                let _ = settings.kv(context.data()).delete(seen).await;
+            if let Some((seen, kv)) = &claimed {
+                let _ = kv.delete(seen).await;
             }
             empty(StatusCode::INTERNAL_SERVER_ERROR)
         }
     }
+}
+
+/// What a claimed activity is marked with until it has been handled.
+const HANDLING: &str = "handling";
+
+/// How long an activity being handled is claimed for. A listener run in the
+/// request that takes longer may be run again by the sender's retry.
+const HANDLING_FOR: Duration = Duration::from_secs(300);
+
+/// The answer to an activity another request is handling: to be sent again,
+/// since that request may yet fail.
+fn being_handled() -> http::Response<Vec<u8>> {
+    let mut response = status(StatusCode::SERVICE_UNAVAILABLE, "already being handled");
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+    response
+}
+
+/// Run `listener`, a panic in it being a failure like any other: to be tried
+/// again, and no reason to stop whatever is running it.
+async fn listen<D: Clone + Send + Sync + 'static>(
+    listener: &ListenerFn<D>,
+    context: Context<D>,
+    incoming: Incoming,
+) -> Result<(), Error> {
+    use futures_util::FutureExt as _;
+
+    std::panic::AssertUnwindSafe(async { listener(context, incoming).await })
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|panic| {
+            let why = panic
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("no message");
+            Err(Error::msg(format!("a listener panicked: {why}")))
+        })
 }
 
 /// Hand `activity` to the application to forward `to` where it says: once
@@ -1304,6 +1392,12 @@ pub struct InboxWorkerConfig {
     /// How many activities one claim takes.
     pub batch: usize,
     /// How long a claimed activity is held before another worker may take it.
+    ///
+    /// A listener gets what is left of it, less a fifth and at most a minute
+    /// kept back for recording how it went: four minutes of the default five.
+    /// One that takes longer is dropped where it waits and counted as failed,
+    /// rather than left to run beside the worker that claims its activity
+    /// next. Give listeners that take long a longer lease.
     pub lease: Duration,
     /// Listeners running at once.
     pub concurrency: usize,
@@ -1323,6 +1417,15 @@ impl Default for InboxWorkerConfig {
             idle_poll: Duration::from_secs(5),
         }
     }
+}
+
+/// Activities claimed together.
+struct Claimed {
+    /// When the claim began: no lease it took starts earlier.
+    at: Instant,
+    jobs: Vec<Job>,
+    /// How long to wait before claiming again, when there was no more due.
+    pause: Option<Duration>,
 }
 
 /// Runs the listeners for activities queued in an inbox's queue.
@@ -1353,50 +1456,116 @@ impl<D: Clone + Send + Sync + 'static> InboxWorker<D> {
         self
     }
 
-    /// Run queued activities until `stop` completes, finishing the batch in
-    /// hand first.
+    /// Run queued activities until `stop` completes, finishing those in hand
+    /// first.
+    ///
+    /// Each listener that finishes makes room for the next activity, so that
+    /// a slow one holds up only its own slot, and what is claimed is run at
+    /// once, with its whole lease ahead of it.
     pub async fn run_until(&self, stop: impl Future<Output = ()>) {
         tokio::pin!(stop);
+        let concurrency = self.config.concurrency.max(1);
+        let mut running = stream::FuturesUnordered::new();
+        // Polled beside the listeners running, never instead of them: they
+        // may hold the database connections it is waiting for.
+        let mut claiming: Option<BoxFuture<'_, Result<Claimed, QueueError>>> = None;
+        let mut stopping = false;
+        // Nothing is claimed until this passes, or a listener finishes.
+        let mut pause: Option<Duration> = None;
         loop {
+            let free = concurrency.saturating_sub(running.len());
+            if claiming.is_none() && !stopping && pause.is_none() && free > 0 {
+                let asked = free.min(self.config.batch.max(1));
+                claiming = Some(Box::pin(self.claim_or_wait(asked)));
+            }
+            if stopping && claiming.is_none() && running.is_empty() {
+                return;
+            }
             tokio::select! {
                 biased;
-                () = &mut stop => return,
-                () = std::future::ready(()) => {}
-            }
-            let pause = match self.run_once().await {
-                Ok(0) => {
-                    let due = self.queue.next_due(QUEUE).await.ok().flatten();
-                    due.map_or(self.config.idle_poll, |due| due.min(self.config.idle_poll))
+                () = &mut stop, if !stopping => stopping = true,
+                claimed = async { claiming.as_mut().expect("a claim under way").await },
+                    if claiming.is_some() =>
+                {
+                    claiming = None;
+                    match claimed {
+                        // What was claimed as it was told to stop is run too:
+                        // it would otherwise wait out its lease.
+                        Ok(claimed) => {
+                            pause = claimed.pause;
+                            for job in claimed.jobs {
+                                running.push(self.process(job, claimed.at));
+                            }
+                        }
+                        Err(_) => pause = Some(Duration::from_secs(5)),
+                    }
                 }
-                Ok(_) => continue,
-                Err(_) => Duration::from_secs(5),
-            };
-            tokio::select! {
-                () = &mut stop => return,
-                () = tokio::time::sleep(pause) => {}
+                Some(()) = running.next(), if !running.is_empty() => pause = None,
+                () = tokio::time::sleep(pause.unwrap_or_default()),
+                    if pause.is_some() && !stopping => pause = None,
             }
         }
     }
 
+    /// Claim up to `limit` activities, and, when there were fewer, find how
+    /// long it is until more may be due.
+    async fn claim_or_wait(&self, limit: usize) -> Result<Claimed, QueueError> {
+        let at = Instant::now();
+        let jobs = self.queue.claim(QUEUE, limit, self.config.lease).await?;
+        let pause = if jobs.len() < limit {
+            let due = self.queue.next_due(QUEUE).await.ok().flatten();
+            let due = due.unwrap_or(self.config.idle_poll);
+            // Never nothing: what is due and was not claimed is another
+            // worker's to take, or waits behind a job it is ordered after.
+            Some(due.clamp(
+                Duration::from_millis(10).min(self.config.idle_poll),
+                self.config.idle_poll,
+            ))
+        } else {
+            None
+        };
+        Ok(Claimed { at, jobs, pause })
+    }
+
     /// Claim one batch and run it. Returns how many activities it held.
+    ///
+    /// One the batch has no time left to start within its lease is left for
+    /// the next claim after it lapses.
     ///
     /// # Errors
     ///
     /// When the queue cannot be read.
     pub async fn run_once(&self) -> Result<usize, QueueError> {
+        let at = Instant::now();
         let batch = self
             .queue
             .claim(QUEUE, self.config.batch, self.config.lease)
             .await?;
         let count = batch.len();
         stream::iter(batch)
-            .for_each_concurrent(self.config.concurrency, |job| self.process(job))
+            .for_each_concurrent(self.config.concurrency.max(1), |job| self.process(job, at))
             .await;
         Ok(count)
     }
 
-    async fn process(&self, job: Job) {
-        let outcome = self.run(&job.payload).await;
+    /// Run `job`, claimed at `claimed`, within what its lease leaves.
+    async fn process(&self, job: Job, claimed: Instant) {
+        let budget = crate::queue::lease_budget(self.config.lease);
+        let remaining = (claimed + budget).saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        let outcome = match tokio::time::timeout(remaining, self.run(&job.payload)).await {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                let error = Error::msg(format!(
+                    "a listener ran past the {:.1}s its lease leaves it",
+                    budget.as_secs_f64()
+                ));
+                self.report(&job.payload, &error);
+                Err(error)
+            }
+        };
         // A queue that cannot be written to leaves the job leased; it comes
         // back when the lease lapses.
         let _ = match outcome {
@@ -1414,6 +1583,23 @@ impl<D: Clone + Send + Sync + 'static> InboxWorker<D> {
                 }
             }
         };
+    }
+
+    /// Tell the application of a failure no listener was left to report.
+    fn report(&self, payload: &Value, error: &Error) {
+        let origin = payload
+            .get("origin")
+            .and_then(Value::as_str)
+            .and_then(|origin| Url::parse(origin).ok());
+        if let Some(origin) = origin {
+            Context::new(
+                self.federation.inner.clone(),
+                self.data.clone(),
+                origin,
+                None::<RequestInfo>,
+            )
+            .report(error);
+        }
     }
 
     async fn run(&self, payload: &Value) -> Result<(), Error> {
@@ -1461,7 +1647,8 @@ impl<D: Clone + Send + Sync + 'static> InboxWorker<D> {
             payload.get("read"),
             &sender,
             self.federation.inner.read_as_written,
-        )?;
+        )
+        .map_err(|error| Error::msg(error).permanent())?;
         let inner = &self.federation.inner;
         let Some(listener) = listener_for(inner, &normalized) else {
             return Ok(());
@@ -1478,7 +1665,8 @@ impl<D: Clone + Send + Sync + 'static> InboxWorker<D> {
                 return Err(Error::msg(format!("refused: {exceeded}")).permanent());
             }
         }
-        let outcome = listener(
+        let outcome = listen(
+            listener,
             context.clone(),
             Incoming {
                 normalized,

@@ -332,6 +332,42 @@ impl Client {
         self.read(response).await
     }
 
+    /// [`Client::post`], for a sender that wants to know what the server made
+    /// of the request more than what it said of it: the status is what counts,
+    /// so a body that is too large, cut short or slow to come does not turn a
+    /// request the server accepted into one that failed. A success's body is
+    /// not returned; it is read, for a moment, only for the connection to be
+    /// used again.
+    pub(crate) async fn post_for_status(
+        &self,
+        url: &Url,
+        headers: HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<Response, RequestError> {
+        validate_url(url, &self.config.allow_private)?;
+        let response = self
+            .direct
+            .post(url.clone())
+            .headers(headers)
+            .body(body)
+            .send()
+            .await
+            .map_err(classify)?;
+        let mut answered = Response {
+            status: response.status().as_u16(),
+            headers: response.headers().clone(),
+            url: response.url().clone(),
+            body: Vec::new(),
+        };
+        let read = tokio::time::timeout(Duration::from_secs(2), self.read(response)).await;
+        if let Ok(Ok(read)) = read
+            && !(200..300).contains(&answered.status)
+        {
+            answered.body = read.body;
+        }
+        Ok(answered)
+    }
+
     /// A request to `url`, following redirects, for the application to add
     /// to, send and read itself: a GET of something that is not a document,
     /// such as a link's preview or a media file, whose body may be large and

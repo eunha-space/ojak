@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 /// A job, claimed for processing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
-    /// The backend's identifier for it.
+    /// The backend's identifier for this claim of it, by which it is reported
+    /// done. A job claimed again, after its lease lapsed or for a retry, may
+    /// have another.
     pub id: String,
     /// Which queue it is in, such as `delivery`.
     pub queue: String,
@@ -65,12 +67,50 @@ pub trait Queue: Send + Sync + 'static {
 
     /// Claim up to `limit` due jobs from `queue` for `lease`. None of them is
     /// claimed again until the lease lapses.
+    ///
+    /// A worker that outlasts its lease no longer has the job: reporting it
+    /// done, to be retried or failed by the lapsed claim's [`Job::id`], once
+    /// another worker has claimed it, changes nothing and is no error.
     fn claim(
         &self,
         queue: &str,
         limit: usize,
         lease: Duration,
     ) -> impl Future<Output = Result<Vec<Job>, QueueError>> + Send;
+
+    /// Queue `jobs` in `queue`, due now, each with its ordering key, if it
+    /// has one, as [`Queue::enqueue_ordered`] takes it. Each job's payload is
+    /// an object that is given the members of the object `shared` too, except
+    /// those it has itself.
+    ///
+    /// An activity sent to thousands of inboxes is one document and thousands
+    /// of small payloads. Unless a backend says otherwise, `shared` is copied
+    /// into each before they are queued; one that can be sent it once does.
+    fn enqueue_shared(
+        &self,
+        queue: &str,
+        shared: Value,
+        jobs: Vec<(Option<String>, Value)>,
+    ) -> impl Future<Output = Result<(), QueueError>> + Send {
+        async move {
+            let mut ordered = Vec::new();
+            let mut unordered = Vec::new();
+            for (key, payload) in jobs {
+                let payload = with_shared(&shared, payload);
+                match key {
+                    Some(key) => ordered.push((key, payload)),
+                    None => unordered.push(payload),
+                }
+            }
+            if !ordered.is_empty() {
+                self.enqueue_ordered(queue, ordered).await?;
+            }
+            if !unordered.is_empty() {
+                self.enqueue(queue, unordered).await?;
+            }
+            Ok(())
+        }
+    }
 
     /// A job is done; it will not be seen again.
     fn complete(&self, id: &str) -> impl Future<Output = Result<(), QueueError>> + Send;
@@ -92,6 +132,25 @@ pub trait Queue: Send + Sync + 'static {
         &self,
         queue: &str,
     ) -> impl Future<Output = Result<Option<Duration>, QueueError>> + Send;
+}
+
+/// `payload` with the members of `shared` it does not have itself.
+fn with_shared(shared: &Value, mut payload: Value) -> Value {
+    if let (Some(members), Some(shared)) = (payload.as_object_mut(), shared.as_object()) {
+        for (key, value) in shared {
+            if !members.contains_key(key) {
+                members.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    payload
+}
+
+/// How much of `lease` a claimed job may be worked on for: all but a fifth
+/// of it, and at most a minute, which are kept back for recording how it
+/// went before another worker may claim it.
+pub(crate) fn lease_budget(lease: Duration) -> Duration {
+    lease - (lease / 5).min(Duration::from_secs(60))
 }
 
 /// When to try a failed job again: how many attempts a job gets, and how
@@ -177,12 +236,20 @@ pub struct MemoryQueue {
 #[derive(Debug, Default)]
 struct MemoryState {
     next_id: u64,
+    /// How many of `entries` are complete or failed.
+    finished: usize,
     entries: Vec<MemoryEntry>,
 }
+
+/// How many finished jobs a [`MemoryQueue`] keeps for
+/// [`MemoryQueue::records`]: enough for a test, and a bound for a server.
+const FINISHED_KEPT: usize = 1_024;
 
 #[derive(Clone, Debug)]
 struct MemoryEntry {
     job: Job,
+    /// How many times it has been claimed, the number of the last claim.
+    claims: u64,
     ordering: Option<String>,
     due: Instant,
     status: MemoryStatus,
@@ -217,7 +284,8 @@ impl MemoryQueue {
         Self::default()
     }
 
-    /// Every job the queue has held, in the order they were queued.
+    /// The jobs the queue holds, in the order they were queued, and the last
+    /// 1,024 or so of those it has finished with.
     ///
     /// # Panics
     ///
@@ -240,15 +308,41 @@ impl MemoryQueue {
         self.state.lock().expect("memory queue lock")
     }
 
+    /// Change the job claimed as `id`, if that claim is still its last.
     fn update(&self, id: &str, change: impl FnOnce(&mut MemoryEntry)) -> Result<(), QueueError> {
+        let (job, claim) = id
+            .split_once('.')
+            .and_then(|(job, claim)| Some((job, claim.parse::<u64>().ok()?)))
+            .ok_or_else(|| QueueError::new(format!("not a claimed job's id: {id}")))?;
         let mut state = self.lock();
-        let entry = state
-            .entries
-            .iter_mut()
-            .find(|entry| entry.job.id == id)
-            .ok_or_else(|| QueueError::new(format!("no job {id}")))?;
-        change(entry);
+        let entry = state.entries.iter_mut().find(|entry| {
+            entry.job.id == job && entry.claims == claim && entry.status == MemoryStatus::Waiting
+        });
+        if let Some(entry) = entry {
+            change(entry);
+            if entry.status != MemoryStatus::Waiting {
+                state.forget_finished();
+            }
+        }
         Ok(())
+    }
+}
+
+impl MemoryState {
+    /// Keep the last [`FINISHED_KEPT`] finished jobs, dropping a half more of
+    /// them at a time so that not every one finished looks through them all.
+    fn forget_finished(&mut self) {
+        self.finished += 1;
+        if self.finished < FINISHED_KEPT + FINISHED_KEPT / 2 {
+            return;
+        }
+        let mut excess = self.finished - FINISHED_KEPT;
+        self.entries.retain(|entry| {
+            let drop = excess > 0 && entry.status != MemoryStatus::Waiting;
+            excess -= usize::from(drop);
+            !drop
+        });
+        self.finished = FINISHED_KEPT;
     }
 }
 
@@ -266,6 +360,7 @@ impl MemoryQueue {
                     payload,
                     attempts: 0,
                 },
+                claims: 0,
                 ordering,
                 due: now,
                 status: MemoryStatus::Waiting,
@@ -318,7 +413,10 @@ impl Queue for MemoryQueue {
             };
             if entry.job.queue == queue && !waiting && entry.due <= now {
                 entry.due = now + lease;
-                claimed.push(entry.job.clone());
+                entry.claims += 1;
+                let mut job = entry.job.clone();
+                job.id = format!("{}.{}", job.id, entry.claims);
+                claimed.push(job);
             }
         }
         Ok(claimed)
@@ -374,6 +472,13 @@ pub trait DynQueue: Send + Sync {
         queue: &'a str,
         jobs: Vec<(String, Value)>,
     ) -> BoxFuture<'a, Result<(), QueueError>>;
+    /// [`Queue::enqueue_shared`].
+    fn enqueue_shared<'a>(
+        &'a self,
+        queue: &'a str,
+        shared: Value,
+        jobs: Vec<(Option<String>, Value)>,
+    ) -> BoxFuture<'a, Result<(), QueueError>>;
     /// [`Queue::claim`].
     fn claim<'a>(
         &'a self,
@@ -414,6 +519,15 @@ impl<Q: Queue> DynQueue for Q {
         jobs: Vec<(String, Value)>,
     ) -> BoxFuture<'a, Result<(), QueueError>> {
         Box::pin(Queue::enqueue_ordered(self, queue, jobs))
+    }
+
+    fn enqueue_shared<'a>(
+        &'a self,
+        queue: &'a str,
+        shared: Value,
+        jobs: Vec<(Option<String>, Value)>,
+    ) -> BoxFuture<'a, Result<(), QueueError>> {
+        Box::pin(Queue::enqueue_shared(self, queue, shared, jobs))
     }
 
     fn claim<'a>(
@@ -461,6 +575,7 @@ pub fn shared(queue: impl Queue) -> SharedQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn the_default_policy_doubles_to_an_hour_and_stops_at_twelve() {
@@ -479,5 +594,26 @@ mod tests {
         assert_eq!(policy.delay(1), Some(Duration::from_secs(10)));
         assert_eq!(policy.delay(2), Some(Duration::from_secs(20)));
         assert_eq!(policy.delay(3), None, "the third attempt was the last");
+    }
+
+    #[tokio::test]
+    async fn a_memory_queue_forgets_what_it_finished_long_ago() {
+        let queue = MemoryQueue::new();
+        let count = 4 * FINISHED_KEPT;
+        let jobs = (0..count).map(Value::from).collect();
+        Queue::enqueue(&queue, "q", jobs).await.unwrap();
+        let claimed = Queue::claim(&queue, "q", count, Duration::from_secs(60))
+            .await
+            .unwrap();
+        for job in &claimed[1..] {
+            Queue::complete(&queue, &job.id).await.unwrap();
+        }
+        let records = queue.records();
+        assert!(records.len() <= 2 * FINISHED_KEPT, "{}", records.len());
+        assert!(
+            records.iter().any(|record| !record.complete),
+            "what is not finished is never forgotten"
+        );
+        assert_eq!(records.last().unwrap().job.payload, json!(count - 1));
     }
 }

@@ -8,7 +8,10 @@
 //! A claim is an `UPDATE … FOR UPDATE SKIP LOCKED` that pushes `run_at` out by
 //! the lease, so any number of workers in any number of processes can claim
 //! from one table without two of them taking the same job, and a job whose
-//! worker stopped comes back when its lease lapses. A job that is done is
+//! worker stopped comes back when its lease lapses. The `run_at` a claim sets
+//! is also what tells it from the next: it is part of the claimed job's id,
+//! and a job is completed, retried or failed only while it still holds, so a
+//! worker that outlasted its lease does not touch what another now has. A job that is done is
 //! deleted; one given up on keeps its row, with `failed_at` and the last
 //! error, until [`PostgresQueue::prune_failed`] removes it.
 //!
@@ -180,6 +183,19 @@ fn unwrap(stored: Value) -> Value {
     stored
 }
 
+/// `payload` with the members of `shared` it does not have, as `||` merges
+/// them.
+fn merged(shared: &Value, payload: Value) -> Value {
+    match (shared, payload) {
+        (Value::Object(shared), Value::Object(payload)) => {
+            let mut whole = shared.clone();
+            whole.extend(payload);
+            Value::Object(whole)
+        }
+        (_, payload) => payload,
+    }
+}
+
 fn holds_nul(value: &Value) -> bool {
     match value {
         Value::String(text) => text.contains('\0'),
@@ -195,10 +211,16 @@ fn error(error: sqlx::Error) -> QueueError {
     QueueError::from_source(error)
 }
 
-fn id(id: &str) -> Result<i64, QueueError> {
-    id.parse()
-        .map_err(|_| QueueError::new(format!("not a job id: {id}")))
+/// A claimed job's row, and the `run_at` its claim gave it, in microseconds
+/// since the Unix epoch, which is as finely as PostgreSQL keeps one.
+fn id(id: &str) -> Result<(i64, i64), QueueError> {
+    id.split_once('@')
+        .and_then(|(row, claim)| Some((row.parse().ok()?, claim.parse().ok()?)))
+        .ok_or_else(|| QueueError::new(format!("not a claimed job's id: {id}")))
 }
+
+/// `run_at`, as [`id`] has it.
+const CLAIM: &str = "(EXTRACT(EPOCH FROM run_at) * 1000000)::bigint";
 
 impl Queue for PostgresQueue {
     async fn enqueue(&self, queue: &str, payloads: Vec<Value>) -> Result<(), QueueError> {
@@ -247,6 +269,49 @@ impl Queue for PostgresQueue {
         Ok(())
     }
 
+    /// `shared` is sent to the database once, however many jobs there are,
+    /// and copied into each row there.
+    async fn enqueue_shared(
+        &self,
+        queue: &str,
+        shared: Value,
+        jobs: Vec<(Option<String>, Value)>,
+    ) -> Result<(), QueueError> {
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        let (keys, payloads): (Vec<Option<String>>, Vec<Value>) = jobs
+            .into_iter()
+            .map(|(key, payload)| (key.as_deref().map(storable), payload))
+            .unzip();
+        // A payload `jsonb` cannot hold is wrapped whole, with what is shared
+        // in it, and nothing is left to merge.
+        let (shared, payloads) = if holds_nul(&shared) || payloads.iter().any(holds_nul) {
+            let whole = payloads
+                .into_iter()
+                .map(|payload| wrap(&merged(&shared, payload)))
+                .collect();
+            (Value::Object(serde_json::Map::new()), whole)
+        } else {
+            (shared, payloads)
+        };
+        sqlx::query(crate::sql(format!(
+            "INSERT INTO {} (queue, ordering_key, payload)
+             SELECT $1, job.key, $4::jsonb || job.payload
+             FROM unnest($2::text[], $3::jsonb[]) WITH ORDINALITY AS job(key, payload, n)
+             ORDER BY job.n",
+            self.table
+        )))
+        .bind(queue)
+        .bind(keys)
+        .bind(payloads)
+        .bind(shared)
+        .execute(&self.pool)
+        .await
+        .map_err(error)?;
+        Ok(())
+    }
+
     async fn claim(
         &self,
         queue: &str,
@@ -271,9 +336,11 @@ impl Queue for PostgresQueue {
              ), claimed AS (
                  UPDATE {table} AS job SET run_at = now() + make_interval(secs => $3)
                  FROM picked WHERE job.id = picked.id
-                 RETURNING job.id, job.queue, job.payload, job.attempts, picked.run_at AS picked_at
+                 RETURNING job.id, job.queue, job.payload, job.attempts, job.run_at,
+                     picked.run_at AS picked_at
              )
-             SELECT id, queue, payload, attempts FROM claimed ORDER BY picked_at, id"
+             SELECT id, queue, payload, attempts, {CLAIM} AS claim
+             FROM claimed ORDER BY picked_at, id"
         )))
         .bind(queue)
         .bind(i64::try_from(limit).unwrap_or(i64::MAX))
@@ -284,7 +351,11 @@ impl Queue for PostgresQueue {
         rows.into_iter()
             .map(|row| {
                 Ok(Job {
-                    id: row.try_get::<i64, _>("id").map_err(error)?.to_string(),
+                    id: format!(
+                        "{}@{}",
+                        row.try_get::<i64, _>("id").map_err(error)?,
+                        row.try_get::<i64, _>("claim").map_err(error)?
+                    ),
                     queue: row.try_get("queue").map_err(error)?,
                     payload: unwrap(row.try_get("payload").map_err(error)?),
                     attempts: u32::try_from(row.try_get::<i32, _>("attempts").map_err(error)?)
@@ -295,11 +366,13 @@ impl Queue for PostgresQueue {
     }
 
     async fn complete(&self, job: &str) -> Result<(), QueueError> {
+        let (row, claim) = id(job)?;
         sqlx::query(crate::sql(format!(
-            "DELETE FROM {} WHERE id = $1",
+            "DELETE FROM {} WHERE id = $1 AND {CLAIM} = $2 AND failed_at IS NULL",
             self.table
         )))
-        .bind(id(job)?)
+        .bind(row)
+        .bind(claim)
         .execute(&self.pool)
         .await
         .map_err(error)?;
@@ -307,16 +380,18 @@ impl Queue for PostgresQueue {
     }
 
     async fn retry(&self, job: &str, delay: Duration, message: &str) -> Result<(), QueueError> {
+        let (row, claim) = id(job)?;
         sqlx::query(crate::sql(format!(
             "UPDATE {} SET attempts = attempts + 1,
                  run_at = now() + make_interval(secs => $2),
                  last_error = $3
-             WHERE id = $1",
+             WHERE id = $1 AND {CLAIM} = $4 AND failed_at IS NULL",
             self.table
         )))
-        .bind(id(job)?)
+        .bind(row)
         .bind(delay.as_secs_f64())
         .bind(storable(message))
+        .bind(claim)
         .execute(&self.pool)
         .await
         .map_err(error)?;
@@ -324,13 +399,15 @@ impl Queue for PostgresQueue {
     }
 
     async fn fail(&self, job: &str, message: &str) -> Result<(), QueueError> {
+        let (row, claim) = id(job)?;
         sqlx::query(crate::sql(format!(
             "UPDATE {} SET attempts = attempts + 1, failed_at = now(), last_error = $2
-             WHERE id = $1",
+             WHERE id = $1 AND {CLAIM} = $3 AND failed_at IS NULL",
             self.table
         )))
-        .bind(id(job)?)
+        .bind(row)
         .bind(storable(message))
+        .bind(claim)
         .execute(&self.pool)
         .await
         .map_err(error)?;

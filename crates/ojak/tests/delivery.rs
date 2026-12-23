@@ -1527,3 +1527,65 @@ fn an_attempt_timeout_is_kept_inside_the_lease() {
     };
     assert!(config.validate().is_err());
 }
+
+/// Serve an inbox that answers `status` with a body of `size` bytes.
+async fn serve_talkative(status: u16, size: usize) -> Url {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let answer = move || async move { (StatusCode::from_u16(status).unwrap(), "x".repeat(size)) };
+    let app = Router::new().route("/inbox", post(answer));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Url::parse(&format!("http://{address}/inbox")).unwrap()
+}
+
+/// The status says whether a delivery was taken, however much the server has
+/// to say with it: read as a failure, it was sent again and again.
+#[tokio::test]
+async fn an_answer_too_large_to_read_still_answers() {
+    let size = 2 * client().config().max_response_bytes;
+    let accepts = serve_talkative(200, size).await;
+    delivery::deliver(&client(), &accepts, b"{}", &key(), Scheme::DraftCavage)
+        .await
+        .expect("accepted");
+
+    let gone = serve_talkative(410, size).await;
+    let error = delivery::deliver(&client(), &gone, b"{}", &key(), Scheme::DraftCavage)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(410));
+    assert!(error.is_permanent());
+}
+
+/// An Ed25519 key signs with RFC 9421, whatever scheme is to come first, and
+/// is not tried in the one it cannot sign in.
+#[tokio::test]
+async fn an_ed25519_key_signs_with_rfc_9421_alone() {
+    let ed25519 = SenderKey {
+        key_id: "https://ojak.example/users/alice#ed25519-key".to_owned(),
+        private_key: Arc::new(PrivateKey::ed25519(&[7; 32])),
+    };
+    let inbox = Inbox::answering([Answer::Accept, Answer::Status(401)]);
+    let url = serve(inbox.clone()).await;
+    let accepted = delivery::deliver(&client(), &url, b"{}", &ed25519, Scheme::DraftCavage)
+        .await
+        .unwrap();
+    assert_eq!(accepted, Scheme::Rfc9421);
+    let error = delivery::deliver(&client(), &url, b"{}", &ed25519, Scheme::DraftCavage)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(401));
+    let schemes: Vec<Scheme> = inbox.received().iter().map(|r| r.scheme).collect();
+    assert_eq!(schemes, [Scheme::Rfc9421, Scheme::Rfc9421]);
+}
+
+#[test]
+fn mastodons_deliveries_are_retried_as_mastodon_retries_them() {
+    let config = DelivererConfig::mastodon();
+    for (failed, least, most) in [(1, 15, 26), (2, 16, 37), (16, 50_640, 76_113)] {
+        let delay = config.retry.delay(failed).unwrap().as_secs();
+        assert!((least..=most).contains(&delay), "{failed}: {delay}");
+    }
+    assert_eq!(config.retry.delay(17), None);
+    assert!(!(config.permanent)(401) && (config.permanent_if_sender_gone)(401));
+    assert!((config.permanent)(501) && !(config.permanent)(429));
+}

@@ -4,10 +4,11 @@
 //! shape, that it was made for this host and recently, that the key is one its
 //! actor publishes, and the signature against the key. Keys are kept in the
 //! key-value store, the cache the inbox will share, and a key that no longer
-//! verifies is fetched again once, since its actor may have rotated it.
+//! verifies is fetched again, since its actor may have rotated it, but no
+//! more than once a minute: a request costs its sender nothing to forge.
 
-use super::{BoxFuture, Context, DynKv, Error, authority};
-use crate::fetch::Fetcher;
+use super::{BoxFuture, Context, DynKv, Error, OriginRule, authority};
+use crate::fetch::{FetchError, Fetcher};
 use crate::sig::SenderKey;
 use crate::sig::verification::{self, Policy, PublishedKey, Request};
 use serde_json::{Value, json};
@@ -55,14 +56,69 @@ impl<D> SignedFetch<D> {
     }
 }
 
-/// A key the application already holds for a key ID: its PEM, and the actor
-/// that published it.
+/// A key the application already holds for a key ID, and the actor that
+/// published it.
 #[derive(Clone, Debug)]
 pub struct KnownKey {
-    /// The public key, PEM-encoded.
-    pub pem: String,
+    /// The public key: an RSA key from the actor's `publicKey`, or an Ed25519
+    /// one from its `assertionMethod`, which verifies integrity proofs too.
+    pub key: PublishedKey,
     /// The actor that published it.
     pub actor: Url,
+}
+
+impl KnownKey {
+    /// An RSA key, PEM-encoded, as `publicKeyPem` has it.
+    #[must_use]
+    pub fn rsa(pem: impl Into<String>, actor: Url) -> Self {
+        Self {
+            key: PublishedKey::RsaPem(pem.into()),
+            actor,
+        }
+    }
+
+    /// An Ed25519 key, as its 32 raw bytes.
+    #[must_use]
+    pub fn ed25519(key: [u8; 32], actor: Url) -> Self {
+        Self {
+            key: PublishedKey::Ed25519(key),
+            actor,
+        }
+    }
+}
+
+/// How long a key that its actor does not publish, or whose actor is gone,
+/// is not looked for again.
+const NO_KEY_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// How long a key whose actor could not be reached is not looked for again:
+/// short, since the server may be back, and its activities are refused until
+/// this passes.
+const UNREACHABLE_FOR: Duration = Duration::from_secs(60);
+
+/// How often a key held, or an actor's list of keys, is fetched again because
+/// something does not verify with it. The key may have been rotated, which
+/// one fetch finds out; without a limit, each forged request would be another
+/// fetch from whoever it claims to be from.
+const REFRESH_EVERY: Duration = Duration::from_secs(60);
+
+/// Whether what is held for `what`, a key or an actor, may be fetched again
+/// now: once in [`REFRESH_EVERY`], of all who ask.
+async fn may_refresh<D: Clone + Send + Sync + 'static>(
+    context: &Context<D>,
+    kv: &Arc<dyn DynKv>,
+    what: &str,
+) -> bool {
+    kv.insert(
+        &["ojak", "refreshed", what],
+        Value::Bool(true),
+        Some(REFRESH_EVERY),
+    )
+    .await
+    .unwrap_or_else(|error| {
+        context.report(&Error::from(error));
+        true
+    })
 }
 
 /// A key, as it is cached: the key and the actor that publishes it, and
@@ -248,8 +304,16 @@ async fn authenticate_signed<D: Clone + Send + Sync + 'static>(
         ));
     }
     let canonical = authority(context.origin());
-    let hosts = [info.host.as_str(), canonical.as_str()];
+    // An application that maps hosts to origins has said that this one is
+    // its. One with a fixed origin answers whatever host it is asked for, so
+    // the host asked for says nothing: a request signed for another server
+    // and replayed here names that server, and only our own name will do.
+    let hosts = match &context.inner.federation.origin {
+        OriginRule::PerHost(_) => vec![info.host.as_str(), canonical.as_str()],
+        OriginRule::Fixed(_) => vec![canonical.as_str()],
+    };
     let policy = Policy::new(&hosts);
+    let scheme = context.origin().scheme();
     let now = chrono::Utc::now().timestamp();
     let mut last = Refusal::from("no usable signature");
     let mut forwarder = None;
@@ -287,7 +351,7 @@ async fn authenticate_signed<D: Clone + Send + Sync + 'static>(
         match find_key(context, settings, &signature.key_id, |key| {
             checked.iter().any(|candidate| {
                 candidate.key_id == signature.key_id
-                    && verification::verify(candidate, &request, key.as_key()).is_ok()
+                    && verification::verify_at(candidate, &request, key.as_key(), scheme).is_ok()
             })
         })
         .await
@@ -316,14 +380,16 @@ async fn find_key<D: Clone + Send + Sync + 'static>(
     key_id: &str,
     check: impl Fn(&PublishedKey) -> bool,
 ) -> Result<Url, String> {
-    // A key the application holds, as eunha holds remote accounts' keys, is
-    // tried first; one that does not verify is fetched fresh below.
+    // A key the application holds is tried first; one that does not verify
+    // is fetched fresh below.
+    let mut held = false;
     if let Some(known) = &settings.known_key {
         match known(context.clone(), key_id.to_owned()).await {
             Ok(Some(known)) => {
-                if check(&PublishedKey::RsaPem(known.pem)) {
+                if check(&known.key) {
                     return Ok(known.actor);
                 }
+                held = true;
             }
             Ok(None) => {}
             Err(error) => context.report(&error),
@@ -333,36 +399,61 @@ async fn find_key<D: Clone + Send + Sync + 'static>(
     let kv = settings.kv(context.data());
     let cache_key = ["ojak", "key", key_id];
     match kv.get(&cache_key).await {
-        Ok(Some(cached)) => {
-            if let Some(published) = Published::from_json(&cached)
-                && check(&published.key)
-            {
-                return Ok(published.actor);
+        Ok(Some(cached)) => match Published::from_json(&cached) {
+            Some(published) => {
+                if check(&published.key) {
+                    return Ok(published.actor);
+                }
+                held = true;
             }
-        }
+            None if cached == NO_KEY => {
+                return Err(format!("no key {key_id} when last looked for"));
+            }
+            None => {}
+        },
         Ok(None) => {}
         Err(error) => context.report(&Error::from(error)),
     }
+    if held && !may_refresh(context, &kv, key_id).await {
+        return Err("the signature does not verify".into());
+    }
 
-    let published = fetch_key(context, settings, key_id)
-        .await
-        .ok_or_else(|| format!("no key {key_id} published by its actor"))?;
+    let published = match fetch_key(context, settings, key_id).await {
+        Ok(published) => published,
+        Err(NoKey { why, lasting }) => {
+            // A key held stays, for its actor may only be out of reach.
+            if !held {
+                let ttl = if lasting { NO_KEY_FOR } else { UNREACHABLE_FOR };
+                if let Err(error) = kv.set(&cache_key, NO_KEY.into(), Some(ttl)).await {
+                    context.report(&Error::from(error));
+                }
+            }
+            return Err(why);
+        }
+    };
     let verified = check(&published.key);
     // A verified key that came with its actor's document, handed to an
     // application that stores actors and gives their keys back through
     // `known_key`, is the application's to keep. Caching it here as well held
     // every new actor's key twice, and in memory for `key_ttl`. A key that
     // does not verify is still cached, so that a run of forged requests does
-    // not fetch it again for each one.
+    // not fetch it again for each one; so is an Ed25519 key, which an
+    // application may have nowhere to keep.
     let kept_by_application = verified
+        && matches!(published.key, PublishedKey::RsaPem(_))
         && settings.known_key.is_some()
         && settings.key_fetched.is_some()
         && published.document.is_some();
-    if !kept_by_application
-        && let Err(error) = kv
-            .set(&cache_key, published.to_json(), Some(settings.key_ttl))
+    let cached = if !kept_by_application {
+        kv.set(&cache_key, published.to_json(), Some(settings.key_ttl))
             .await
-    {
+    } else if held {
+        // Nor is the key this one replaces to verify anything more.
+        kv.delete(&cache_key).await
+    } else {
+        Ok(())
+    };
+    if let Err(error) = cached {
         context.report(&Error::from(error));
     }
     if verified {
@@ -482,7 +573,69 @@ pub(super) async fn prove<D: Clone + Send + Sync + 'static>(
             "no usable integrity proof by a key on {actor}'s origin"
         ));
     }
-    let actor_url = Url::parse(actor).map_err(|error| error.to_string())?;
+    let sender = Url::parse(actor).map_err(|error| error.to_string())?;
+    // A key the application holds first, as for a signature.
+    let mut held = false;
+    if let Some(known) = &settings.known_key {
+        for (proof, _, method) in &proofs {
+            let known = match known(context.clone(), method.clone()).await {
+                Ok(Some(known)) if known.actor == sender => known,
+                Ok(_) => continue,
+                Err(error) => {
+                    context.report(&error);
+                    continue;
+                }
+            };
+            let PublishedKey::Ed25519(bytes) = known.key else {
+                continue;
+            };
+            held = true;
+            let key = integrity::PublicKey::Ed25519(Box::new(bytes));
+            if let Ok(covered) = integrity::verified_by_integrity_proof(document, proof, &key) {
+                return Ok((sender, covered));
+            }
+        }
+    }
+    // Then the keys the actor listed when it was last fetched, kept as it
+    // lists them, so that one that has expired since is not used.
+    let check = |listed: &Value| {
+        let mut why = String::new();
+        for (proof, _, method) in &proofs {
+            let Some(multibase) = assertion_method(listed, method, now) else {
+                why = format!("{actor} does not list {method} as a usable assertionMethod");
+                continue;
+            };
+            let verified = integrity::decode_multikey(&multibase).and_then(|public_key| {
+                integrity::verified_by_integrity_proof(document, proof, &public_key)
+            });
+            match verified {
+                Ok(covered) => return Ok(covered),
+                Err(error) => why = error.to_string(),
+            }
+        }
+        Err(why)
+    };
+    let kv = settings.kv(context.data());
+    let cache_key = ["ojak", "assertion", actor];
+    let mut why = format!("{actor}'s keys were just fetched, and the proof is by none of them");
+    match kv.get(&cache_key).await {
+        Ok(Some(cached)) if cached == NO_KEY => {
+            return Err(format!("{actor} could not be fetched when last tried"));
+        }
+        Ok(Some(listed)) => {
+            match check(&listed) {
+                Ok(covered) => return Ok((sender, covered)),
+                Err(error) => why = error,
+            }
+            held = true;
+        }
+        Ok(None) => {}
+        Err(error) => context.report(&Error::from(error)),
+    }
+    if held && !may_refresh(context, &kv, actor).await {
+        return Err(why);
+    }
+
     let key = match (settings.key)(context.clone()).await {
         Ok(key) => key,
         Err(error) => {
@@ -492,28 +645,28 @@ pub(super) async fn prove<D: Clone + Send + Sync + 'static>(
     };
     let fetched = settings
         .fetcher(context.data())
-        .document_at(&actor_url, key.as_ref())
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut why = String::new();
-    for (proof, _, method) in proofs {
-        let Some(multibase) = assertion_method(&fetched.json, &method, now) else {
-            why = format!("{actor} does not list {method} as a usable assertionMethod");
-            continue;
-        };
-        let verified = integrity::decode_multikey(&multibase).and_then(|public_key| {
-            integrity::verified_by_integrity_proof(document, &proof, &public_key)
-        });
-        match verified {
-            Ok(covered) => {
-                return Url::parse(&fetched.id)
-                    .map(|sender| (sender, covered))
-                    .map_err(|error| error.to_string());
-            }
-            Err(error) => why = error.to_string(),
-        }
+        .document_at(&sender, key.as_ref())
+        .await;
+    // Whether or not it lists the key: the next proof by one it does not is
+    // not another fetch.
+    let (cached, ttl) = match &fetched {
+        Ok(fetched) => (
+            Some(json!({
+                "assertionMethod": fetched.json.get("assertionMethod").unwrap_or(&Value::Null),
+            })),
+            settings.key_ttl,
+        ),
+        Err(_) if held => (None, UNREACHABLE_FOR),
+        Err(error) if is_lasting(error) => (Some(NO_KEY.into()), NO_KEY_FOR),
+        Err(_) => (Some(NO_KEY.into()), UNREACHABLE_FOR),
+    };
+    if let Some(cached) = cached
+        && let Err(error) = kv.set(&cache_key, cached, Some(ttl)).await
+    {
+        context.report(&Error::from(error));
     }
-    Err(why)
+    let fetched = fetched.map_err(|error| error.to_string())?;
+    check(&fetched.json).map(|covered| (sender, covered))
 }
 
 /// Fetch an activity forwarded by a server other than its actor's from
@@ -573,14 +726,40 @@ fn assertion_method(actor: &Value, method: &str, now: i64) -> Option<String> {
     })
 }
 
+/// What is cached for a key looked for and not found, or an actor whose keys
+/// could not be read, for as long as it is not looked for again.
+const NO_KEY: &str = "none";
+
+/// Why a key was not found.
+struct NoKey {
+    why: String,
+    /// Whether looking again soon would find the same.
+    lasting: bool,
+}
+
+/// Whether fetching again soon would fail the same way: what was served is
+/// not what was asked for, or the server says there is nothing there.
+fn is_lasting(error: &FetchError) -> bool {
+    match error {
+        FetchError::Status(status) => {
+            (400..500).contains(status) && !matches!(status, 401 | 403 | 408 | 429)
+        }
+        FetchError::Request(_) | FetchError::Timeout(_) | FetchError::Signing(_) => false,
+        _ => true,
+    }
+}
+
 /// Fetch the actor the key ID points at, and read the key from it if the
 /// actor publishes it as its own.
 async fn fetch_key<D: Clone + Send + Sync + 'static>(
     context: &Context<D>,
     settings: &SignedFetch<D>,
     key_id: &str,
-) -> Option<Published> {
-    let owner = Url::parse(verification::key_owner(key_id)).ok()?;
+) -> Result<Published, NoKey> {
+    let lasting = |why: String| NoKey { why, lasting: true };
+    let unpublished = || lasting(format!("no key {key_id} published by its actor"));
+    let owner = Url::parse(verification::key_owner(key_id))
+        .map_err(|error| lasting(format!("{key_id}: {error}")))?;
     let key = match (settings.key)(context.clone()).await {
         Ok(key) => key,
         Err(error) => {
@@ -592,17 +771,21 @@ async fn fetch_key<D: Clone + Send + Sync + 'static>(
         .fetcher(context.data())
         .document(&owner, key.as_ref())
         .await
-        .ok()?;
+        .map_err(|error| NoKey {
+            lasting: is_lasting(&error),
+            why: format!("no key {key_id}: {error}"),
+        })?;
     // A redirect may lead from a key's id to its actor, but not to another
     // server's: an actor answers only for the keys on its own host.
     if !crate::origin::same_host(&document.id, key_id) {
-        return None;
+        return Err(unpublished());
     }
     let key =
-        verification::published_key_at(&document.json, key_id, chrono::Utc::now().timestamp())?;
-    Some(Published {
+        verification::published_key_at(&document.json, key_id, chrono::Utc::now().timestamp())
+            .ok_or_else(unpublished)?;
+    Ok(Published {
         key,
-        actor: Url::parse(&document.id).ok()?,
+        actor: Url::parse(&document.id).map_err(|_| unpublished())?,
         document: Some(document.json),
     })
 }

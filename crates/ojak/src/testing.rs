@@ -328,7 +328,7 @@ pub async fn check_queue(queue: &impl Queue) {
         .expect("claim after delay");
     assert_eq!(again.len(), 1, "a retried job comes back after its delay");
     assert_eq!(
-        again[0].id, retried.id,
+        again[0].payload, retried.payload,
         "the job that comes back is the retried one"
     );
     assert_eq!(again[0].attempts, 1, "a retry counts an attempt");
@@ -340,14 +340,40 @@ pub async fn check_queue(queue: &impl Queue) {
         .claim("a", 10, lease)
         .await
         .expect("claim after lease");
-    let ids: Vec<&str> = lapsed.iter().map(|job| job.id.as_str()).collect();
+    assert_eq!(lapsed.len(), 1, "only an uncompleted lease comes back");
     assert_eq!(
-        ids,
-        [retried.id.as_str()],
+        lapsed[0].payload, retried.payload,
         "only an uncompleted lease comes back"
     );
 
-    queue.complete(&retried.id).await.expect("complete retried");
+    // The worker whose lease lapsed no longer has the job: whatever it
+    // reports of it, the one that claimed it since keeps it.
+    let stale = &again[0].id;
+    queue.complete(stale).await.expect("a late complete");
+    queue.fail(stale, "late").await.expect("a late fail");
+    queue
+        .retry(stale, Duration::ZERO, "late")
+        .await
+        .expect("a late retry");
+    assert!(
+        queue
+            .claim("a", 10, lease)
+            .await
+            .expect("claim after late reports")
+            .is_empty(),
+        "a lapsed claim's report does not release the job"
+    );
+    queue
+        .retry(&lapsed[0].id, Duration::ZERO, "try again")
+        .await
+        .expect("retry by the claim that holds");
+    let last = queue
+        .claim("a", 10, lease)
+        .await
+        .expect("claim after the retry");
+    assert_eq!(last.len(), 1, "a lapsed claim does not end the job");
+    assert_eq!(last[0].attempts, 2, "a lapsed claim counts no attempt");
+    queue.complete(&last[0].id).await.expect("complete retried");
     let lapsed_b = queue
         .claim("b", 10, lease)
         .await
@@ -385,6 +411,34 @@ pub async fn check_queue(queue: &impl Queue) {
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].payload, peer, "a payload comes back as it was");
     queue.complete(&claimed[0].id).await.expect("complete c");
+
+    // What jobs share is in each of them, and gives way to what is a job's
+    // own.
+    queue
+        .enqueue_shared(
+            "s",
+            json!({"shared": peer, "own": false}),
+            vec![
+                (Some("s".to_owned()), json!({"n": 1})),
+                (None, json!({"n": 2, "own": true})),
+            ],
+        )
+        .await
+        .expect("enqueue shared");
+    let claimed = queue.claim("s", 10, lease).await.expect("claim s");
+    assert_eq!(claimed.len(), 2);
+    for expected in [
+        json!({"shared": peer, "own": false, "n": 1}),
+        json!({"shared": peer, "own": true, "n": 2}),
+    ] {
+        assert!(
+            claimed.iter().any(|job| job.payload == expected),
+            "what jobs share is merged into each"
+        );
+    }
+    for job in &claimed {
+        queue.complete(&job.id).await.expect("complete s");
+    }
 
     // Jobs with one ordering key go one at a time, in the order queued, and
     // across queues; other keys, and jobs with none, do not wait on them.

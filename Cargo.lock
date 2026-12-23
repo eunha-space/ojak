@@ -1651,6 +1651,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ojak-example-group"
+version = "0.1.2"
+dependencies = [
+ "axum",
+ "http",
+ "ojak",
+ "ojak-axum",
+ "ojak-vocab",
+ "serde_json",
+ "tokio",
+ "tower",
+ "url",
+]
+
+[[package]]
 name = "ojak-jsonld"
 version = "0.1.2"
 dependencies = [

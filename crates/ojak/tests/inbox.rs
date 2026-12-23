@@ -672,6 +672,34 @@ async fn a_blocked_server_costs_no_key_fetch() {
     assert_eq!(remote.fetches.load(Ordering::SeqCst), 0);
 }
 
+/// The refusal says what it is, unless the application answers as Mastodon.
+#[tokio::test]
+async fn a_blocked_key_is_refused_in_the_words_asked_for() {
+    let bob = serve_remote(Remote::default()).await;
+    let key_id = format!("{bob}#main-key");
+    let activity = follow(&bob, 1);
+    let refusal = async |federation: Federation<App>| {
+        let (parts, body) = post("/ap/inbox", &key_id, &activity, &activity);
+        let handled = federation
+            .handle_with_body(&parts, &body, App::default())
+            .await;
+        let Handled::Response(response) = handled else {
+            panic!("not answered");
+        };
+        assert_eq!(response.status(), 403);
+        response.into_body()
+    };
+    let block = |_, _: String| async { Ok::<_, String>(true) };
+
+    let plain = refusal(federation(|b| b.blocked(block))).await;
+    assert!(serde_json::from_slice::<Value>(&plain).is_err());
+    let mastodon = refusal(federation(|b| b.blocked(block).like_mastodon())).await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&mastodon).unwrap(),
+        json!({"error": format!("Public key not found for key {key_id}")})
+    );
+}
+
 #[tokio::test]
 async fn a_failing_listener_is_retried() {
     let bob = serve_remote(Remote::default()).await;
@@ -1014,12 +1042,10 @@ async fn a_known_key_and_the_catch_all() {
         b.known_key(move |_, key: String| {
             let bob_url = bob_url.clone();
             async move {
-                Ok::<_, String>((key == format!("{bob_url}#main-key")).then(|| {
-                    ojak::federation::KnownKey {
-                        pem: PUBLIC_KEY.to_owned(),
-                        actor: bob_url,
-                    }
-                }))
+                Ok::<_, String>(
+                    (key == format!("{bob_url}#main-key"))
+                        .then(|| ojak::federation::KnownKey::rsa(PUBLIC_KEY, bob_url)),
+                )
             }
         })
         .on_any(
@@ -1212,7 +1238,7 @@ async fn an_activity_can_be_read_as_written() {
 }
 
 /// A key the application keeps — handed its actor's document and giving the
-/// key back through `known_key`, as eunha does — is not cached by Ojak too;
+/// key back through `known_key` — is not cached by Ojak too;
 /// without the application keeping it, Ojak caches it as before.
 #[tokio::test]
 async fn a_key_the_application_keeps_is_not_cached_twice() {
@@ -1240,7 +1266,7 @@ async fn a_key_the_application_keeps_is_not_cached_twice() {
                     give.lock()
                         .unwrap()
                         .clone()
-                        .map(|pem| ojak::federation::KnownKey { pem, actor }),
+                        .map(|pem| ojak::federation::KnownKey::rsa(pem, actor)),
                 )
             }
         })
@@ -1755,4 +1781,373 @@ async fn an_activity_signed_by_another_actor_on_its_server_needs_its_actors_sign
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert_eq!(seen[1].forwarder, None);
     assert_eq!(seen[1].vouched_by, ojak::federation::VouchedBy::Signature);
+}
+
+/// `parts` with another signature than the one its body was signed with.
+fn forge((mut parts, body): (http::request::Parts, Vec<u8>)) -> (http::request::Parts, Vec<u8>) {
+    let signature = parts.headers["signature"].to_str().unwrap();
+    let (head, value) = signature.split_once("signature=\"").unwrap();
+    let forged = format!("{head}signature=\"{}\"", "A".repeat(value.len() - 1));
+    parts.headers.insert("signature", forged.parse().unwrap());
+    (parts, body)
+}
+
+/// `body`, POSTed with no signature.
+fn unsigned(body: &Value) -> (http::request::Parts, Vec<u8>) {
+    let parts = http::Request::post("/ap/inbox")
+        .header("host", HOST)
+        .body(())
+        .unwrap()
+        .into_parts()
+        .0;
+    (parts, serde_json::to_vec(body).unwrap())
+}
+
+/// An Ed25519 key bob lists as `#ed25519-key`: its seed and its bytes.
+fn give_multikey(remote: &Remote) -> ([u8; 32], [u8; 32]) {
+    use ojak::sig::integrity;
+
+    let pem =
+        integrity::generate_ed25519_key(&mut rand_core::UnwrapErr(getrandom::SysRng)).unwrap();
+    let (seed, public) = integrity::parse_ed25519_key(&pem).unwrap();
+    *remote.multikey.lock().unwrap() = Some(integrity::encode_ed25519_multikey(&public));
+    (seed, public)
+}
+
+fn proven(bob: &str, n: u32, seed: &[u8; 32]) -> Value {
+    ojak::sig::integrity::sign_object_integrity_proof(
+        &follow(bob, n),
+        &format!("{bob}#ed25519-key"),
+        seed,
+        chrono::Utc::now().timestamp(),
+    )
+    .unwrap()
+}
+
+/// A `@context` can make another member mean `actor`, and so name one nobody
+/// authenticated to a listener that reads the activity as JSON-LD does.
+#[tokio::test]
+async fn an_activity_that_reads_as_another_actors_is_refused() {
+    let bob = serve_remote(Remote::default()).await;
+    let key_id = format!("{bob}#main-key");
+    let federation = federation(|b| b);
+    let store = App::default();
+    let context = |terms: Value| json!(["https://www.w3.org/ns/activitystreams", terms]);
+
+    let mut actor = follow(&bob, 1);
+    actor["@context"] = context(json!({
+        "actor": "https://bob.example/ignored",
+        "performer": {"@id": "as:actor", "@type": "@id"},
+    }));
+    actor["performer"] = json!("https://victim.example/users/alice");
+    let mut id = follow(&bob, 2);
+    id["@context"] = context(json!({"id": "https://bob.example/ignored", "name_of_it": "@id"}));
+    id["name_of_it"] = json!("https://victim.example/follows/1");
+    for activity in [actor, id] {
+        let request = post("/ap/inbox", &key_id, &activity, &activity);
+        assert_eq!(deliver(&federation, &store, request).await, 400);
+    }
+    assert!(store.seen().is_empty(), "{:?}", store.seen());
+}
+
+/// A sender that hangs up cancels the request and the listener in it. Its
+/// retry is told to come back, not that the activity was accepted.
+#[tokio::test]
+async fn an_activity_whose_request_was_cancelled_is_not_taken_for_handled() {
+    let bob = serve_remote(Remote::default()).await;
+    let key_id = format!("{bob}#main-key");
+    let federation = federation(|b| {
+        b.on::<Like, _, _, _>(|_, _| async {
+            std::future::pending::<()>().await;
+            Ok::<_, String>(())
+        })
+    });
+    let store = App::default();
+    let activity = like(&bob, 1);
+    let request = || post("/ap/inbox", &key_id, &activity, &activity);
+    tokio::time::timeout(
+        Duration::from_millis(500),
+        deliver(&federation, &store, request()),
+    )
+    .await
+    .expect_err("the listener never finishes");
+    assert_eq!(deliver(&federation, &store, request()).await, 503);
+}
+
+/// A panic in a listener is a failure the sender retries.
+#[tokio::test]
+async fn a_listener_that_panics_in_a_request_fails_it() {
+    let bob = serve_remote(Remote::default()).await;
+    let key_id = format!("{bob}#main-key");
+    let federation = federation(|b| {
+        b.on::<Like, _, _, _>(|ctx: Context<App>, _| async move {
+            assert_ne!(
+                ctx.data().refused.fetch_add(1, Ordering::SeqCst),
+                0,
+                "the first time"
+            );
+            Ok::<_, String>(())
+        })
+    });
+    let store = App::default();
+    let activity = like(&bob, 1);
+    for expected in [500, 202, 202] {
+        let request = post("/ap/inbox", &key_id, &activity, &activity);
+        assert_eq!(deliver(&federation, &store, request).await, expected);
+    }
+    assert_eq!(store.refused.load(Ordering::SeqCst), 2);
+}
+
+/// A request signed for another server and replayed here, `Host` and all, is
+/// not one made to this server.
+#[tokio::test]
+async fn a_request_signed_for_another_host_is_refused() {
+    let bob = serve_remote(Remote::default()).await;
+    let key_id = format!("{bob}#main-key");
+    let federation = federation(|b| b);
+    let store = App::default();
+    let activity = follow(&bob, 1);
+    let body = serde_json::to_vec(&activity).unwrap();
+    let signed = sign_request_with_key(
+        "post",
+        "https://other.example/ap/inbox",
+        &body,
+        &key_id,
+        &PrivateKey::from_pem(PRIVATE_KEY).unwrap(),
+        &[],
+        chrono::Utc::now().timestamp(),
+    )
+    .unwrap();
+    let parts = http::Request::post("/ap/inbox")
+        .header("host", "other.example")
+        .header("date", signed.date)
+        .header("digest", signed.digest)
+        .header("signature", signed.signature)
+        .body(())
+        .unwrap()
+        .into_parts()
+        .0;
+    assert_eq!(deliver(&federation, &store, (parts, body)).await, 401);
+    assert!(store.seen().is_empty());
+}
+
+/// Forging a request costs nothing, so it may not cost the server it claims
+/// to be from a fetch each.
+#[tokio::test]
+async fn forged_requests_do_not_each_fetch_the_key() {
+    let remote = Remote::default();
+    let bob = serve_remote(remote.clone()).await;
+    let key_id = format!("{bob}#main-key");
+    let federation = federation(|b| b);
+    let store = App::default();
+    let genuine = follow(&bob, 1);
+    let request = post("/ap/inbox", &key_id, &genuine, &genuine);
+    assert_eq!(deliver(&federation, &store, request).await, 202);
+    for n in 2..12 {
+        let activity = follow(&bob, n);
+        let request = forge(post("/ap/inbox", &key_id, &activity, &activity));
+        assert_eq!(deliver(&federation, &store, request).await, 401);
+    }
+    // One for the key, and one to see whether it was rotated.
+    assert_eq!(remote.fetches.load(Ordering::SeqCst), 2);
+
+    // A key its actor does not publish is looked for once.
+    let stranger = format!("{bob}#another-key");
+    for n in 12..22 {
+        let activity = follow(&bob, n);
+        let request = post("/ap/inbox", &stranger, &activity, &activity);
+        assert_eq!(deliver(&federation, &store, request).await, 401);
+    }
+    assert_eq!(remote.fetches.load(Ordering::SeqCst), 3);
+
+    // The key still verifies what is genuine.
+    let genuine = follow(&bob, 22);
+    let request = post("/ap/inbox", &key_id, &genuine, &genuine);
+    assert_eq!(deliver(&federation, &store, request).await, 202);
+}
+
+/// A key the application holds from before it was rotated is replaced by the
+/// one its actor publishes now.
+#[tokio::test]
+async fn a_rotated_key_is_fetched_once_and_used() {
+    let remote = Remote::default();
+    let bob = serve_remote(remote.clone()).await;
+    let key_id = format!("{bob}#main-key");
+    let old =
+        ojak::sig::signature::generate_rsa_keypair(&mut rand_core::UnwrapErr(getrandom::SysRng))
+            .unwrap()
+            .1;
+    let actor = Url::parse(&bob).unwrap();
+    let federation = federation(|b| {
+        b.known_key(move |_, _| {
+            let known = ojak::federation::KnownKey::rsa(old.clone(), actor.clone());
+            async move { Ok::<_, String>(Some(known)) }
+        })
+    });
+    let store = App::default();
+    for n in 1..=5 {
+        let activity = follow(&bob, n);
+        let request = post("/ap/inbox", &key_id, &activity, &activity);
+        assert_eq!(deliver(&federation, &store, request).await, 202);
+    }
+    assert_eq!(remote.fetches.load(Ordering::SeqCst), 1);
+}
+
+/// Neither do proofs, which need no signature to be tried.
+#[tokio::test]
+async fn the_keys_of_proofs_are_kept() {
+    let remote = Remote::default();
+    let bob = serve_remote(remote.clone()).await;
+    let (seed, _) = give_multikey(&remote);
+    let federation = federation(|b| b);
+    let store = App::default();
+    for n in 1..=3 {
+        let request = unsigned(&proven(&bob, n, &seed));
+        assert_eq!(deliver(&federation, &store, request).await, 202);
+    }
+    assert_eq!(remote.fetches.load(Ordering::SeqCst), 1);
+
+    for n in 4..14 {
+        let mut forged = proven(&bob, n, &seed);
+        forged["object"] = json!("https://elsewhere.test/users/eve");
+        assert_eq!(deliver(&federation, &store, unsigned(&forged)).await, 401);
+    }
+    assert_eq!(
+        remote.fetches.load(Ordering::SeqCst),
+        2,
+        "once more, in case the key was rotated"
+    );
+
+    assert_eq!(store.seen().len(), 3);
+}
+
+/// An Ed25519 key the application holds verifies proofs without a fetch.
+#[tokio::test]
+async fn a_known_ed25519_key_verifies_a_proof() {
+    let remote = Remote::default();
+    let bob = serve_remote(remote.clone()).await;
+    let (seed, public) = give_multikey(&remote);
+    let actor = Url::parse(&bob).unwrap();
+    let federation = federation(|b| {
+        b.known_key(move |_, key_id: String| {
+            let known = key_id
+                .ends_with("#ed25519-key")
+                .then(|| ojak::federation::KnownKey::ed25519(public, actor.clone()));
+            async move { Ok::<_, String>(known) }
+        })
+    });
+    let store = App::default();
+    let request = unsigned(&proven(&bob, 1, &seed));
+    assert_eq!(deliver(&federation, &store, request).await, 202);
+    assert_eq!(store.seen().len(), 1);
+    assert_eq!(remote.fetches.load(Ordering::SeqCst), 0);
+}
+
+/// Queue `count` likes of bob's for a worker of `federation`, run as `config`
+/// says.
+async fn queued_likes(
+    federation: &Federation<App>,
+    count: u32,
+    config: InboxWorkerConfig,
+) -> (App, Arc<MemoryQueue>, InboxWorker<App>) {
+    let bob = serve_remote(Remote::default()).await;
+    let key_id = format!("{bob}#main-key");
+    let queue = Arc::new(MemoryQueue::new());
+    let shared: SharedQueue = queue.clone();
+    let store = Arc::new(Store {
+        queue: Some(shared.clone()),
+        ..Store::default()
+    });
+    for n in 0..count {
+        let activity = like(&bob, n);
+        let request = post("/ap/inbox", &key_id, &activity, &activity);
+        assert_eq!(deliver(federation, &store, request).await, 202);
+    }
+    let worker = InboxWorker::new(federation.clone(), store.clone(), shared).with_config(config);
+    (store, queue, worker)
+}
+
+/// A listener that panics fails its activity and no other, and the worker
+/// goes on.
+#[tokio::test]
+async fn a_worker_outlives_a_listener_that_panics() {
+    let federation = federation(|b| {
+        b.on::<Like, _, _, _>(|ctx: Context<App>, _| async move {
+            assert_ne!(
+                ctx.data().refused.fetch_add(1, Ordering::SeqCst),
+                0,
+                "the first one"
+            );
+            Ok::<_, String>(())
+        })
+    });
+    let config = InboxWorkerConfig {
+        concurrency: 1,
+        idle_poll: Duration::from_millis(20),
+        retry: RetryPolicy::exponential(Duration::from_millis(1), Duration::from_millis(1), 3),
+        ..InboxWorkerConfig::default()
+    };
+    let (store, queue, worker) = queued_likes(&federation, 3, config).await;
+    worker
+        .run_until(tokio::time::sleep(Duration::from_millis(500)))
+        .await;
+    assert_eq!(store.refused.load(Ordering::SeqCst), 4, "one tried again");
+    let records = queue.records();
+    assert!(records.iter().all(|record| record.complete), "{records:?}");
+    assert!(
+        records
+            .iter()
+            .any(|record| record.last_error.as_deref().is_some_and(|error| {
+                error.contains("panicked") && error.contains("the first one")
+            })),
+        "{records:?}"
+    );
+}
+
+/// A listener that outlasts its lease is stopped before another worker takes
+/// its activity, and does not hold up the others.
+#[tokio::test]
+async fn a_listener_is_stopped_within_its_lease() {
+    let running = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let (now, peak) = (running.clone(), most.clone());
+    let federation = federation(move |b| {
+        b.on::<Like, _, _, _>(move |ctx: Context<App>, _| {
+            let (now, peak) = (now.clone(), peak.clone());
+            async move {
+                struct Leave(Arc<AtomicUsize>);
+                impl Drop for Leave {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                peak.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                let _leave = Leave(now);
+                if ctx.data().refused.fetch_add(1, Ordering::SeqCst) < 2 {
+                    std::future::pending::<()>().await;
+                }
+                Ok::<_, String>(())
+            }
+        })
+    });
+    let config = InboxWorkerConfig {
+        lease: Duration::from_millis(200),
+        idle_poll: Duration::from_millis(10),
+        retry: RetryPolicy::exponential(Duration::from_millis(1), Duration::from_millis(1), 5),
+        ..InboxWorkerConfig::default()
+    };
+    let (store, queue, worker) = queued_likes(&federation, 1, config.clone()).await;
+    let other = InboxWorker::new(
+        federation.clone(),
+        store.clone(),
+        queue.clone() as SharedQueue,
+    )
+    .with_config(config);
+    tokio::join!(
+        worker.run_until(tokio::time::sleep(Duration::from_secs(1))),
+        other.run_until(tokio::time::sleep(Duration::from_secs(1))),
+    );
+    assert_eq!(store.refused.load(Ordering::SeqCst), 3);
+    assert_eq!(most.load(Ordering::SeqCst), 1, "never twice at once");
+    assert!(queue.records()[0].complete);
 }

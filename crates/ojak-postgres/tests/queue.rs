@@ -170,3 +170,52 @@ async fn an_error_with_a_nul_is_recorded() {
     assert_eq!(errors[1].chars().count(), 2001, "bounded, with an ellipsis");
     drop_table(&pool, "ojak_queue_nul").await;
 }
+
+/// What jobs share is merged into each, whatever `jsonb` makes of it, and
+/// their ordering keys hold.
+#[tokio::test]
+#[ignore = "needs OJAK_TEST_DATABASE_URL"]
+async fn what_jobs_share_is_in_each_of_them() {
+    use serde_json::json;
+
+    let pool = pool().await;
+    let queue = scratch(&pool, "ojak_queue_shared").await;
+    for content in ["plain", "with\u{0}nul"] {
+        let activity = json!({"type": "Create", "content": content});
+        let jobs = vec![
+            (Some("key".to_owned()), json!({"inbox": "a"})),
+            (Some("key".to_owned()), json!({"inbox": "b"})),
+            (None, json!({"inbox": "c", "activity": "its own"})),
+        ];
+        queue
+            .enqueue_shared("q", json!({"activity": activity}), jobs)
+            .await
+            .expect("enqueue");
+        let first = queue
+            .claim("q", 10, Duration::from_secs(60))
+            .await
+            .expect("claim");
+        let payloads: Vec<_> = first.iter().map(|job| job.payload.clone()).collect();
+        assert_eq!(
+            payloads,
+            [
+                json!({"inbox": "a", "activity": activity}),
+                json!({"inbox": "c", "activity": "its own"}),
+            ],
+            "the second with the key waits"
+        );
+        for job in &first {
+            queue.complete(&job.id).await.expect("complete");
+        }
+        let second = queue
+            .claim("q", 10, Duration::from_secs(60))
+            .await
+            .expect("claim the second");
+        assert_eq!(
+            second[0].payload,
+            json!({"inbox": "b", "activity": activity})
+        );
+        queue.complete(&second[0].id).await.expect("complete");
+    }
+    drop_table(&pool, "ojak_queue_shared").await;
+}

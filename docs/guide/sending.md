@@ -69,7 +69,7 @@ Delivery:
     long to wait after each failure: thirty seconds doubling to an hour, twelve
     attempts, unless given.  `RetryPolicy::exponential` sets other numbers, and
     `RetryPolicy::custom` takes a function of how many attempts have failed,
-    for a schedule of your own, such as Mastodon's.  A `Batch` may give its
+    for a schedule of your own.  A `Batch` may give its
     deliveries fewer attempts with `max_attempts`, and put them in a
     low-priority lane, claimed only when nothing else is due, with
     `low_priority` and `DelivererConfig::low_priority`.  A retry waits at least
@@ -125,8 +125,24 @@ Delivery:
     `attempt_timeout` longer than the budget is cut to it;
     `DelivererConfig::validate` says so, for an application to check its
     configuration when it reads it;
+ -  goes by the status an inbox answers with.  A body too large or too slow to
+    read does not make a delivery the inbox accepted a failed one;
  -  returns typed errors, so whether a failure is worth retrying is a
     variant, not a substring of a message.
+
+`DelivererConfig::mastodon()` is a configuration that retries, gives up and
+holds back as Mastodon does, for an application that is to be taken for a
+Mastodon server.
+
+An activity is handed to the queue once for all its inboxes, through
+`Queue::enqueue_shared`.  *ojak-postgres* sends it to the database once and
+has the database copy it into each inbox's row, so a post to thousands of
+servers is not thousands of copies in your process or on the wire.
+
+A `SenderKey` holds an RSA or an Ed25519 key (`PrivateKey::from_pem` and
+`PrivateKey::ed25519`).  An Ed25519 key signs with RFC 9421 only, so a server
+that knows only draft-cavage refuses what it signs.  Use it for the servers
+you know to take it.
 
 The loop, `run_until(stop)`, finishes what is in flight once `stop`
 completes, so a server shutting down does not drop deliveries mid-send.

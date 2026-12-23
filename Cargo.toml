@@ -10,6 +10,7 @@ members = [
   "crates/ojak-vocab",
   "crates/ojak-vocab-gen",
   "examples/blog",
+  "examples/group",
 ]
 resolver = "3"
 

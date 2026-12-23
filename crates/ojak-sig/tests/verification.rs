@@ -503,3 +503,39 @@ fn a_revoked_or_expired_multikey_is_not_published() {
         "an `expires` that is not a time is none"
     );
 }
+
+/// An RFC 9421 signature covers the URL's scheme, which only the server
+/// knows.
+#[test]
+fn a_server_on_plain_http_verifies_what_was_signed_for_it() {
+    let inbox = INBOX.replace("https://", "http://");
+    let key = PrivateKey::ed25519(&[9; 32]);
+    let signed = rfc9421::sign_request(
+        "post",
+        &inbox,
+        Some(BODY),
+        KEY_ID,
+        &rfc9421::SigningKey::Key(&key),
+        now(),
+    )
+    .unwrap();
+    let digest = signed.content_digest.unwrap();
+    let headers = [
+        ("host", HOST),
+        ("content-digest", digest.as_str()),
+        ("signature-input", signed.signature_input.as_str()),
+        ("signature", signed.signature.as_str()),
+    ];
+    let request = Request {
+        method: "POST",
+        path_and_query: "/users/alice/inbox",
+        headers: &headers,
+        body: BODY,
+    };
+    let parsed = verification::parse(&request).unwrap();
+    let public = ed25519_dalek::SigningKey::from_bytes(&[9; 32])
+        .verifying_key()
+        .to_bytes();
+    assert!(verification::verify_at(&parsed, &request, Key::Ed25519(&public), "http").is_ok());
+    assert!(verification::verify(&parsed, &request, Key::Ed25519(&public)).is_err());
+}

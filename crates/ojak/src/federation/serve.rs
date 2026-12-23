@@ -34,6 +34,7 @@ impl<D: Clone + Send + Sync + 'static> Federation<D> {
             gateway_inbox: None,
             forward: None,
             read_as_written: false,
+            mastodon_refusals: false,
             linked_data_first: false,
             payload_limits: crate::limits::PayloadLimits::default(),
             max_forwarded_collections: inbox::MAX_FORWARDED_COLLECTIONS,

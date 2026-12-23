@@ -66,8 +66,8 @@ unauthenticated.
     anything is looked up, fetched or verified for it.
 2.  A `blocked` hook is asked first about the host of the HTTP signature's
     key, before the key is looked for: a request signed with a key on a
-    blocked server is refused 403, with the body Mastodon's
-    `SignatureVerification` renders,
+    blocked server is refused 403. `Builder::like_mastodon` has it say so
+    with the body Mastodon's `SignatureVerification` renders,
     `{"error":"Public key not found for key …"}`. It then sees the host the
     activity claims to come from, or a portable actor's DID, before any key
     is fetched, so a blocked server costs nothing: such an activity is
@@ -75,15 +75,23 @@ unauthenticated.
 3.  The HTTP signature is parsed and checked. A draft-cavage
     signature covers `(request-target)`, `host`, and `date` or `(created)`;
     an RFC 9421 one covers `@method` and `@target-uri`. Either way the digest
-    is signed and matches the body, and the signature was made for this host,
-    or the canonical one, within the hour, and has not passed an `expires`
-    its signer set.
+    is signed and matches the body, and the signature was made within the
+    hour, for a host that is ours, and has not passed an `expires` its signer
+    set. With `.origin`, the host that is ours is the origin's, whatever host
+    the request came to: one signed for another server and replayed here,
+    `Host` and all, is refused. With `.origin_with`, it is also any host your
+    application maps to an origin, its aliases included. `@target-uri` is
+    read with the origin's scheme.
 4.  The key comes from the application (`known_key`), the key-value store, or
     is fetched, and has to be one its actor publishes as its own: an RSA
     `publicKey`, or, for RFC 9421, an Ed25519 Multikey it lists in its
     `assertionMethod`. A key ID that is the actor's own `id`, as PeerTube
-    signs, names its `#main-key`. A key that no longer verifies is fetched
-    once more. The *sender* is that actor. A
+    signs, names its `#main-key`. A key that no longer verifies may have been
+    rotated, so it is fetched again, but no more than once a minute, whoever
+    asks: otherwise each forged request would be a fetch from the server it
+    claims to be from. For the same reason a key that is not found is not
+    looked for again for five minutes, or for one when its server could not be
+    reached. The *sender* is that actor. A
     fetched key that verifies and came with its actor's document, handed to
     an application that stores actors (`key_fetched`) and gives their keys
     back (`known_key`), is left to the application rather than cached as
@@ -93,14 +101,23 @@ unauthenticated.
 5.  Failing a signature, an FEP-8b32 integrity proof on the activity
     authenticates it instead, with a key the actor lists in its
     `assertionMethod`, on the actor's origin, and has not revoked or let expire.
+    The keys are found as a signature's are: from `known_key`, asked for the
+    proof's `verificationMethod`, which an application that keeps Ed25519 keys
+    answers with `KnownKey::ed25519`; from the key-value store; or fetched, no
+    more than once a minute for one actor.
     The activity is then read as the proof covers it, with the proof's own
     `@context` rather than whatever the document adds after it, which the proof
     does not sign. No more than eight proofs by keys on the actor's origin are
     tried, since each costs a canonicalization and a hash of the whole
     activity.
-6.  The activity's `actor`, and its `id` when it has one, have to be on the
-    sender's origin. A server vouches for its own actors, as Mastodon's rule
-    has it, and for nobody else's.
+6.  The activity's `actor` has to be on the sender's origin. A server vouches
+    for its own actors, as Mastodon's rule has it, and for nobody else's. Its
+    `id` need not be, as Mastodon does not ask it to be, though an activity
+    whose `id` is on another host is not forwarded; a portable actor's has to
+    be under its DID. Once the activity is normalised, its `actor` and `id`
+    have to be what they were as it was written: a `@context` can make another
+    member mean `actor`, and a listener would be told of one nobody
+    authenticated. One that reads otherwise is refused 400.
 7.  A request signed by anyone other than the actor itself was forwarded: by
     a relay, by a gateway ([Portable objects](./portable.md)), or by a server
     passing a reply on to its followers. Another actor on the actor's own
@@ -115,6 +132,8 @@ unauthenticated.
     the Linked Data Signature before the proof; `linked_data_before_proof`
     on the builder has ojak do the same, so that an activity carrying both
     is taken on its signature, which is what Mastodon passes on.
+    `like_mastodon` asks for that too, with whatever else an application that
+    is to be taken for a Mastodon server needs answered as one.
 
 A Linked Data signature covers canonical RDF (URDNA2015). Ojak normalizes
 activities accepted on that signature even with `read_inbox_as_written`,
@@ -325,6 +344,16 @@ with its batch, lease, concurrency and idle poll, in `InboxWorkerConfig`:
 InboxWorker::new(federation, data, queue).with_config(config).run_until(stop).await
 ~~~~
 
+A listener runs within its activity's lease: what is left of it, less a fifth
+and at most a minute kept back for recording how it went, so four minutes of
+the default five. One that takes longer is dropped where it waits and counted
+as failed, since another worker is about to claim the activity and would run
+it beside the first. Give listeners that take long a longer
+`InboxWorkerConfig::lease`. A listener that panics has failed too, in the
+worker or inside a request, and the worker goes on to the next activity.
+
+The [*examples/group/*][group] program runs one.
+
 The queue is the application's, per request, so an application whose tenants
 each have their own database can keep one queue per tenant; `None` runs the
 listener inside the request, where a listener that fails is answered 500, so
@@ -340,9 +369,21 @@ key-value store, with a digest of the activity as it arrived, under the
 canonical origin it arrived at, for a day, once a listener is found for it.
 Another activity under an `id` already seen is processed, since Mastodon
 remembers no ids and names some activities alike (every `Reject` of a
-`QuoteRequest` an account sends has one `id`). The mark is taken back when the
-listener fails without a queue or the activity could not be queued, so that the
-retry is processed.
+`QuoteRequest` an account sends has one `id`).
+
+It counts as processed only once its listener has run, or once it is queued.
+Until then it is marked as being handled, for five minutes at most, and a
+repeat that arrives meanwhile is answered 503 with a `Retry-After`. The mark is
+taken back when the listener fails without a queue or the activity could not
+be queued, so that the retry is processed. It lapses by itself when nothing is
+left to take it back: a sender that hangs up cancels the request, and the
+listener in it wherever it was waiting. So a listener run inside a request may
+be stopped partway and run again, and one that runs for longer than five
+minutes may be run beside itself; a queue avoids both. Either way an activity
+is handled at least once, not exactly once, and a listener should bear being
+run twice.
+
+[group]: https://github.com/eunha-space/ojak/tree/main/examples/group
 
 
 Forwarding
@@ -409,13 +450,16 @@ Errors and responses
 | forwarded and not established                      | 202    |
 | body too large                                     | 413    |
 | not a JSON object, no `actor`, not JSON-LD         | 400    |
-| actor or id on another origin than sender          | 401    |
+| reads as another actor's, or another activity      | 400    |
+| actor on another origin than sender                | 401    |
+| portable, `id` not under the actor's DID           | 401    |
 | unauthenticated                                    | 401    |
 | portable, proof failed, `Delete` included          | 401    |
 | signed with a key on a blocked server              | 403    |
 | not a POST                                         | 405    |
 | `blocked` failed, listener failed with no queue    | 500    |
-| could not be queued                                | 500    |
+| could not be queued, listener panicked, no queue   | 500    |
+| the same activity is being handled                 | 503    |
 
 A 400 or 401 says why in plain text. Every failure is reported to
 `.on_error`.

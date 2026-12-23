@@ -64,7 +64,7 @@ fn parse_url(url: &str) -> Result<url::Url, Error> {
 /// carries, in the order it carries them, with `(request-target)` appended
 /// last. Any verifier reconstructs from the `headers` parameter, so the order
 /// is not a correctness matter — but matching what the rest of the network
-/// emits keeps eunha out of the way of anything that verifies more strictly
+/// emits keeps a request out of the way of anything that verifies more strictly
 /// than it should.
 fn signing_string(covered: &[(&str, String)]) -> (String, String) {
     let string = covered
@@ -121,7 +121,7 @@ pub fn sign_request(
 /// often with the same key should parse it once and keep it.
 ///
 /// # Errors
-/// Returns an error if the URL cannot be parsed.
+/// Returns an error if the URL cannot be parsed, or the key is not an RSA key.
 pub fn sign_request_with_key(
     method: &str,
     url: &str,
@@ -147,7 +147,7 @@ pub fn sign_request_with_key(
     covered.push(("(request-target)", request_target(method, &parsed)));
 
     let (signing_string, headers_param) = signing_string(&covered);
-    let sig_b64 = key.sign(signing_string.as_bytes());
+    let sig_b64 = key.sign_rsa(signing_string.as_bytes())?;
     let signature = format!(
         r#"keyId="{key_id}",algorithm="rsa-sha256",headers="{headers_param}",signature="{sig_b64}""#
     );
@@ -196,7 +196,7 @@ pub fn sign_get(
 /// [`sign_get`] with a key parsed once by [`PrivateKey::from_pem`].
 ///
 /// # Errors
-/// Returns an error if the URL cannot be parsed.
+/// Returns an error if the URL cannot be parsed, or the key is not an RSA key.
 pub fn sign_get_with_key(
     url: &str,
     key_id: &str,
@@ -216,7 +216,7 @@ pub fn sign_get_with_key(
     ];
     let (signing_string, headers_param) = signing_string(&covered);
 
-    let sig_b64 = key.sign(signing_string.as_bytes());
+    let sig_b64 = key.sign_rsa(signing_string.as_bytes())?;
     let signature = format!(
         r#"keyId="{key_id}",algorithm="rsa-sha256",headers="{headers_param}",signature="{sig_b64}""#
     );
@@ -314,33 +314,156 @@ pub fn key_id_from_header(sig_header: &str) -> Option<&str> {
 
 // ── RSA helpers ───────────────────────────────────────────────────────────────
 
-/// An RSA private key, parsed and ready to sign with.
+/// A private key, parsed and ready to sign with: RSA, or Ed25519.
 ///
-/// Parsing a PEM decodes the key and precomputes its CRT values, which costs
+/// Parsing an RSA key's PEM decodes it and precomputes its CRT values, which costs
 /// more than a signature does. The `sign_*` functions that take a PEM parse it
 /// every call; keep one of these instead to sign many requests with one key.
 #[derive(Clone)]
-pub struct PrivateKey(rsa::pkcs1v15::SigningKey<Sha256>);
+pub struct PrivateKey(Private);
+
+#[derive(Clone)]
+enum Private {
+    Rsa {
+        key: rsa::pkcs1v15::SigningKey<Sha256>,
+        /// What blinding factors are derived from: a hash of the private
+        /// exponent, as unknown to anyone else as the key is.
+        blinding: [u8; 32],
+    },
+    Ed25519(ed25519_dalek::SigningKey),
+}
 
 impl PrivateKey {
+    /// An Ed25519 key, from its raw 32-byte seed.
+    ///
+    /// It signs requests with RFC 9421 only: draft-cavage signatures are made
+    /// with RSA keys, and so are Linked Data Signatures. A server that knows
+    /// nothing but draft-cavage does not take what it signs, so an
+    /// application whose actors have both kinds of key signs with this one
+    /// only for the servers it knows to take it.
+    #[must_use]
+    pub fn ed25519(seed: &[u8; 32]) -> Self {
+        Self(Private::Ed25519(ed25519_dalek::SigningKey::from_bytes(
+            seed,
+        )))
+    }
+
+    /// The scheme to sign a request in with this key, when `preferred` is
+    /// asked for: `preferred`, or RFC 9421 for a key that signs in no other.
+    #[must_use]
+    pub fn scheme(&self, preferred: crate::Scheme) -> crate::Scheme {
+        match self.0 {
+            Private::Rsa { .. } => preferred,
+            Private::Ed25519(_) => crate::Scheme::Rfc9421,
+        }
+    }
+
+    pub(crate) fn algorithm(&self) -> crate::rfc9421::Algorithm {
+        match self.0 {
+            Private::Rsa { .. } => crate::rfc9421::Algorithm::RsaV1_5Sha256,
+            Private::Ed25519(_) => crate::rfc9421::Algorithm::Ed25519,
+        }
+    }
+
     /// Parse a PKCS#8 (`BEGIN PRIVATE KEY`) or PKCS#1 (`BEGIN RSA PRIVATE KEY`)
     /// PEM-encoded RSA private key.
     ///
     /// # Errors
     /// Returns an error if the PEM is neither.
     pub fn from_pem(pem: &str) -> Result<Self, Error> {
+        use rsa::traits::PrivateKeyParts as _;
+
         let key = parse_private_key(pem)?;
-        Ok(Self(rsa::pkcs1v15::SigningKey::<Sha256>::new(key)))
+        let blinding = Sha256::new()
+            .chain_update(b"ojak rsa blinding")
+            .chain_update(key.d().to_bytes_be())
+            .finalize()
+            .into();
+        Ok(Self(Private::Rsa {
+            key: rsa::pkcs1v15::SigningKey::<Sha256>::new(key),
+            blinding,
+        }))
     }
 
-    /// RSASSA-PKCS1-v1_5 over SHA-256, base64-encoded.
-    pub(crate) fn sign(&self, message: &[u8]) -> String {
-        use rsa::signature::{SignatureEncoding as _, Signer as _};
+    /// `message`, signed as the key signs, base64-encoded: with
+    /// RSASSA-PKCS1-v1_5 over SHA-256, or with Ed25519.
+    pub(crate) fn sign(&self, message: &[u8]) -> Result<String, Error> {
+        match &self.0 {
+            Private::Rsa { .. } => self.sign_rsa(message),
+            Private::Ed25519(key) => {
+                use ed25519_dalek::Signer as _;
 
-        let sig: rsa::pkcs1v15::Signature = self.0.sign(message);
-        BASE64.encode(sig.to_bytes())
+                Ok(BASE64.encode(key.sign(message).to_bytes()))
+            }
+        }
+    }
+
+    /// RSASSA-PKCS1-v1_5 over SHA-256, base64-encoded, for what is signed
+    /// with nothing else.
+    ///
+    /// The private operation is blinded: how long it takes would otherwise
+    /// depend on the message, which other servers choose part of, and the
+    /// key, and enough timings of it give the key away (RUSTSEC-2023-0071).
+    /// The blinding factor is derived from the key and the message rather
+    /// than drawn, as RFC 6979 derives a nonce, so that signing needs no
+    /// randomness from the caller. The signature is the same either way.
+    pub(crate) fn sign_rsa(&self, message: &[u8]) -> Result<String, Error> {
+        use rsa::signature::{RandomizedSigner as _, SignatureEncoding as _};
+
+        let Private::Rsa { key, blinding } = &self.0 else {
+            return Err(Error::Unsupported(
+                "Ed25519 key: this signature is made with an RSA key".into(),
+            ));
+        };
+        let mut factors = Blinding {
+            seed: Sha256::new()
+                .chain_update(blinding)
+                .chain_update(Sha256::digest(message))
+                .finalize()
+                .into(),
+            block: 0,
+        };
+        let signature: rsa::pkcs1v15::Signature = key
+            .try_sign_with_rng(&mut factors, message)
+            .map_err(|error| Error::Key(format!("RSA signing: {error}")))?;
+        Ok(BASE64.encode(signature.to_bytes()))
     }
 }
+
+/// The bytes blinding factors are made of: SHA-256 of a secret seed and a
+/// counter, block after block.
+struct Blinding {
+    seed: [u8; 32],
+    block: u64,
+}
+
+impl rand_core_06::RngCore for Blinding {
+    fn next_u32(&mut self) -> u32 {
+        rand_core_06::impls::next_u32_via_fill(self)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        rand_core_06::impls::next_u64_via_fill(self)
+    }
+
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        for chunk in dest.chunks_mut(32) {
+            let block = Sha256::new()
+                .chain_update(self.seed)
+                .chain_update(self.block.to_le_bytes())
+                .finalize();
+            self.block += 1;
+            chunk.copy_from_slice(&block[..chunk.len()]);
+        }
+    }
+
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core_06::Error> {
+        self.fill_bytes(dest);
+        Ok(())
+    }
+}
+
+impl rand_core_06::CryptoRng for Blinding {}
 
 impl fmt::Debug for PrivateKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -353,7 +476,7 @@ impl fmt::Debug for PrivateKey {
 /// Shared with [`crate::rfc9421`], which signs a different string with the same
 /// primitive.
 pub(crate) fn rsa_sign_pkcs1v15(private_key_pem: &str, message: &[u8]) -> Result<String, Error> {
-    Ok(PrivateKey::from_pem(private_key_pem)?.sign(message))
+    PrivateKey::from_pem(private_key_pem)?.sign_rsa(message)
 }
 
 /// Parse an RSA private key from either PKCS#8 (`BEGIN PRIVATE KEY`) or
@@ -524,6 +647,42 @@ mod tests {
         verify_request("post", "/inbox", &headers, b"{}", &public).unwrap();
     }
 
+    /// Blinding changes how a signature is computed and not what it is.
+    #[test]
+    fn a_blinded_signature_is_the_one_an_unblinded_key_makes() {
+        use rsa::signature::{SignatureEncoding as _, Signer as _};
+
+        let (private, _) = keypair();
+        let plain = rsa::pkcs1v15::SigningKey::<Sha256>::new(parse_private_key(&private).unwrap());
+        let key = PrivateKey::from_pem(&private).unwrap();
+        for message in [b"".as_slice(), b"(request-target): post /inbox"] {
+            let unblinded: rsa::pkcs1v15::Signature = plain.sign(message);
+            assert_eq!(
+                key.sign(message).unwrap(),
+                BASE64.encode(unblinded.to_bytes())
+            );
+        }
+    }
+
+    #[test]
+    fn an_ed25519_key_makes_no_draft_cavage_signature() {
+        let key = PrivateKey::ed25519(&[1; 32]);
+        let signed = sign_request_with_key(
+            "post",
+            "https://a.example/inbox",
+            b"{}",
+            "https://b.example/users/b#ed25519-key",
+            &key,
+            &[],
+            NOW,
+        );
+        assert!(matches!(signed, Err(Error::Unsupported(_))), "{signed:?}");
+        assert_eq!(
+            key.scheme(crate::Scheme::DraftCavage),
+            crate::Scheme::Rfc9421
+        );
+    }
+
     #[test]
     fn a_public_key_is_read_in_the_forms_actors_publish() {
         use rsa::pkcs1::{DecodeRsaPrivateKey as _, EncodeRsaPublicKey as _};
@@ -655,7 +814,7 @@ mod tests {
         let (priv_pem, pub_pem) = keypair();
         let key = PrivateKey::from_pem(&priv_pem).unwrap();
         assert_eq!(
-            key.sign(b"signing string"),
+            key.sign(b"signing string").unwrap(),
             rsa_sign_pkcs1v15(&priv_pem, b"signing string").unwrap()
         );
 

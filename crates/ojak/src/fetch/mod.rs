@@ -212,26 +212,76 @@ pub(crate) static CONTEXTS: LazyLock<ContextCache> = LazyLock::new(ContextCache:
 /// A bounded [`ojak_jsonld::ContextCache`].
 ///
 /// Inline contexts are the sender's to write, so a sender could name a new
-/// one with every activity. Rather than grow with them, the cache starts
-/// over when full; that costs only the processing it was saving.
+/// one with every activity, each as large as an activity may be. Rather than
+/// grow with them, the cache starts over when full; that costs only the
+/// processing it was saving. It is bounded by what it holds and not only by
+/// how many, and one context large enough to fill much of it is not kept.
 #[derive(Default)]
-pub(crate) struct ContextCache(Mutex<HashMap<String, Arc<ojak_jsonld::ProcessedContext>>>);
+pub(crate) struct ContextCache(Mutex<Contexts>);
+
+#[derive(Default)]
+struct Contexts {
+    map: HashMap<String, Arc<ojak_jsonld::ProcessedContext>>,
+    bytes: usize,
+}
 
 impl ContextCache {
     const CAPACITY: usize = 1_024;
+    /// Room for a hundred contexts of ActivityStreams' size, and more.
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
+    /// The largest context kept: ActivityStreams' with every extension the
+    /// fediverse writes is a fraction of it.
+    const MAX_CONTEXT_BYTES: usize = 1024 * 1024;
 }
 
 impl ojak_jsonld::ContextCache for ContextCache {
     fn get(&self, key: &str) -> Option<Arc<ojak_jsonld::ProcessedContext>> {
-        self.0.lock().ok()?.get(key).cloned()
+        self.0.lock().ok()?.map.get(key).cloned()
     }
 
     fn put(&self, key: String, context: Arc<ojak_jsonld::ProcessedContext>) {
+        let size = |key: &str, context: &ojak_jsonld::ProcessedContext| key.len() + context.size();
+        let bytes = size(&key, &context);
+        if bytes > Self::MAX_CONTEXT_BYTES {
+            return;
+        }
         if let Ok(mut contexts) = self.0.lock() {
-            if contexts.len() >= Self::CAPACITY {
-                contexts.clear();
+            if contexts.map.len() >= Self::CAPACITY || contexts.bytes + bytes > Self::MAX_BYTES {
+                *contexts = Contexts::default();
             }
-            contexts.insert(key, context);
+            // Two documents may have processed one context at once.
+            if let Some(replaced) = contexts.map.insert(key.clone(), context) {
+                contexts.bytes -= size(&key, &replaced);
+            }
+            contexts.bytes += bytes;
+        }
+    }
+}
+
+/// The scheme each host last accepted, for no more hosts than
+/// [`Schemes::CAPACITY`]: anyone can name a host to fetch from. A host
+/// forgotten costs one request more, if it does not take the first scheme.
+#[derive(Default)]
+pub(crate) struct Schemes(Mutex<HashMap<String, Scheme>>);
+
+impl Schemes {
+    const CAPACITY: usize = 16_384;
+
+    pub(crate) fn get(&self, host: &str) -> Option<Scheme> {
+        self.0.lock().ok()?.get(host).copied()
+    }
+
+    pub(crate) fn set(&self, host: &str, scheme: Scheme) {
+        if let Ok(mut schemes) = self.0.lock() {
+            match schemes.get_mut(host) {
+                Some(known) => *known = scheme,
+                None => {
+                    if schemes.len() >= Self::CAPACITY {
+                        schemes.clear();
+                    }
+                    schemes.insert(host.to_owned(), scheme);
+                }
+            }
         }
     }
 }
@@ -241,7 +291,7 @@ pub struct Fetcher {
     client: Client,
     first_scheme: Scheme,
     /// The scheme each host last accepted.
-    schemes: Mutex<HashMap<String, Scheme>>,
+    schemes: Schemes,
     resolver: Option<Arc<dyn DidResolver>>,
     /// Whether WebFinger is asked over plain `http`.
     plain_http_webfinger: bool,
@@ -268,7 +318,7 @@ impl Fetcher {
         Self {
             client,
             first_scheme,
-            schemes: Mutex::new(HashMap::new()),
+            schemes: Schemes::default(),
             resolver: None,
             plain_http_webfinger: false,
             limits: PayloadLimits::default(),
@@ -453,24 +503,17 @@ impl Fetcher {
             return Ok(self.client.get_direct(url, headers(accept)?).await?);
         };
         let host = url.host_str().unwrap_or_default().to_owned();
-        let first = self
-            .schemes
-            .lock()
-            .expect("scheme lock")
-            .get(&host)
-            .copied()
-            .unwrap_or(self.first_scheme);
+        let first = key
+            .private_key
+            .scheme(self.schemes.get(&host).unwrap_or(self.first_scheme));
         let mut response = self.signed(url, accept, key, first).await?;
         let mut scheme = first;
-        if matches!(response.status, 400 | 401) {
+        if matches!(response.status, 400 | 401) && key.private_key.scheme(first.other()) != first {
             scheme = first.other();
             response = self.signed(url, accept, key, scheme).await?;
         }
         if (200..400).contains(&response.status) {
-            self.schemes
-                .lock()
-                .expect("scheme lock")
-                .insert(host, scheme);
+            self.schemes.set(&host, scheme);
         }
         Ok(response)
     }
@@ -501,7 +544,7 @@ impl Fetcher {
                     url.as_str(),
                     None,
                     &key.key_id,
-                    &rfc9421::SigningKey::Rsa(&key.private_key),
+                    &rfc9421::SigningKey::Key(&key.private_key),
                     chrono::Utc::now().timestamp(),
                 )
                 .map_err(|error| FetchError::Signing(error.to_string()))?;
@@ -1264,6 +1307,40 @@ mod tests {
         ] {
             assert!(!is_activity_content_type(content_type), "{content_type}");
         }
+    }
+
+    /// A sender chooses how large its contexts are, and how many.
+    #[test]
+    fn the_context_cache_is_bounded_by_what_its_contexts_hold() {
+        let cache = ContextCache::default();
+        let read = |n: usize, terms: usize| {
+            let context: serde_json::Map<String, Value> = (0..terms)
+                .map(|term| {
+                    let iri = format!("https://a.example/{n}/{term}");
+                    (format!("term{term}"), Value::from(iri))
+                })
+                .collect();
+            let document = serde_json::json!({"@context": context, "term0": "x"});
+            ojak_jsonld::normalize_with_cache(
+                &ojak_jsonld::Registry::default(),
+                &document,
+                ojak_jsonld::Limits::default(),
+                &cache,
+            )
+        };
+        for n in 0..200 {
+            read(n, 2_000).unwrap();
+        }
+        let contexts = cache.0.lock().unwrap();
+        assert!(!contexts.map.is_empty());
+        assert!(contexts.map.len() < 200);
+        assert!(contexts.bytes <= ContextCache::MAX_BYTES);
+        let held: usize = contexts
+            .map
+            .iter()
+            .map(|(key, context)| key.len() + context.size())
+            .sum();
+        assert_eq!(contexts.bytes, held);
     }
 
     #[test]

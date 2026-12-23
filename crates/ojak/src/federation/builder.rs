@@ -472,6 +472,20 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
         self
     }
 
+    /// Answer as Mastodon does wherever the protocol leaves it open, for an
+    /// application that is to be taken for one: today, that is
+    /// [`Builder::linked_data_before_proof`], and refusing a request signed
+    /// with a key on a [blocked](Builder::blocked) server in the words
+    /// Mastodon does. What a later version adds, this turns on.
+    ///
+    /// [`DelivererConfig::mastodon`](crate::deliverer::DelivererConfig::mastodon)
+    /// is the same for deliveries.
+    #[must_use]
+    pub fn like_mastodon(mut self) -> Self {
+        self.mastodon_refusals = true;
+        self.linked_data_before_proof()
+    }
+
     /// Whether activities from `host` are refused, asked before any key is
     /// fetched for them. A refused activity is answered 202 and dropped.
     ///
@@ -898,6 +912,7 @@ impl<D: Clone + Send + Sync + 'static> Builder<D> {
                     gateway_inbox: self.gateway_inbox,
                     forward: self.forward,
                     read_as_written: self.read_as_written,
+                    mastodon_refusals: self.mastodon_refusals,
                     linked_data_first: self.linked_data_first,
                     payload_limits: self.payload_limits,
                     max_forwarded_collections: self.max_forwarded_collections,

@@ -584,10 +584,6 @@ pub struct DelivererConfig {
     pub attempt_timeout: Duration,
 }
 
-/// The part of a lease kept back from sending, for recording how the
-/// delivery went: a fifth of it, and no more than a minute.
-const LEASE_MARGIN: Duration = Duration::from_secs(60);
-
 impl DelivererConfig {
     /// How long one claimed delivery may spend being sent, from when it was
     /// claimed, every gateway of a portable inbox together: the
@@ -600,7 +596,7 @@ impl DelivererConfig {
     /// is.
     #[must_use]
     pub fn job_budget(&self) -> Duration {
-        self.lease - (self.lease / 5).min(LEASE_MARGIN)
+        crate::queue::lease_budget(self.lease)
     }
 
     /// The [`attempt_timeout`](Self::attempt_timeout) each attempt is given:
@@ -660,6 +656,51 @@ pub struct Priority {
     pub queue: String,
     /// A send to this many inboxes or fewer goes to the priority queue.
     pub max_inboxes: usize,
+}
+
+impl DelivererConfig {
+    /// Deliveries that are retried, held back and given up on as Mastodon's
+    /// are, for an application that is to be taken for one. The rest is as
+    /// by [default](Self::default).
+    ///
+    ///  -  Seventeen attempts over about two and a half days, on Sidekiq's
+    ///     schedule whatever `Retry-After` asks (`sidekiq_retry_in` in
+    ///     `ActivityPub::DeliveryWorker`).
+    ///  -  Given up on at once for a 501 or any 4xx but 401, 408 and 429,
+    ///     and for a 401 when the sender is gone
+    ///     (`response_error_unsalvageable?`).
+    ///  -  Ten failures in a row hold an inbox's deliveries for a minute
+    ///     (`STOPLIGHT_FAILURE_THRESHOLD`, `STOPLIGHT_COOL_OFF_TIME`).
+    #[must_use]
+    pub fn mastodon() -> Self {
+        Self {
+            retry: RetryPolicy::custom(mastodon_retry_in, 17),
+            breaker: Some(CircuitBreaker {
+                threshold: 10,
+                cool_off: Duration::from_secs(60),
+                scope: BreakerScope::Inbox,
+            }),
+            permanent: |status| {
+                status == 501
+                    || ((400..500).contains(&status) && !matches!(status, 401 | 408 | 429))
+            },
+            permanent_if_sender_gone: |status| status == 401,
+            wait_as_asked: false,
+            ..Self::default()
+        }
+    }
+}
+
+/// How long Mastodon waits after the `failed`-th failure of a delivery, one
+/// for the first. With `count` one less, as Sidekiq counts: `count**4 + 15`
+/// seconds, up to half `count**4` more at random, and up to
+/// `10 * (count + 1)` more, which Sidekiq adds to every job's.
+fn mastodon_retry_in(failed: u32) -> Duration {
+    let count = u64::from(failed.saturating_sub(1));
+    let base = count.saturating_pow(4);
+    let mastodon = random_below((base / 2).max(1));
+    let sidekiq = random_below(10 * (count + 1));
+    Duration::from_secs(base.saturating_add(15 + mastodon + sidekiq))
 }
 
 impl Default for DelivererConfig {
@@ -751,9 +792,11 @@ struct Delivery {
 }
 
 impl Delivery {
-    fn new(activity: &Value, inbox: Url, via: Vec<Url>, sender: &str, batch: &Batch) -> Self {
+    /// A delivery whose activity is queued beside it, once for all of its
+    /// batch ([`Queue::enqueue_shared`]).
+    fn new(inbox: Url, via: Vec<Url>, sender: &str, batch: &Batch) -> Self {
         Self {
-            activity: activity.clone(),
+            activity: Value::Null,
             inbox,
             via,
             sender: sender.to_owned(),
@@ -771,7 +814,6 @@ impl Delivery {
 
     fn payload(&self) -> Value {
         let mut payload = json!({
-            "activity": self.activity,
             "inbox": self.inbox.as_str(),
             "sender": self.sender,
         });
@@ -832,6 +874,9 @@ impl Delivery {
     }
 }
 
+/// How many hosts' permits are held before those not in use are dropped.
+const HOSTS_SWEPT_AT: usize = 4_096;
+
 type FailureHandler = Arc<dyn Fn(&DeliveryFailure) + Send + Sync>;
 type AttemptHandler = Arc<dyn Fn(&DeliveryAttempt) + Send + Sync>;
 type SkipPredicate = Arc<dyn Fn(&Url, &Value) -> bool + Send + Sync>;
@@ -851,7 +896,7 @@ pub struct Deliverer<Q, K> {
     config: DelivererConfig,
     wake: Notify,
     /// The scheme each host last accepted.
-    schemes: Mutex<HashMap<String, Scheme>>,
+    schemes: crate::fetch::Schemes,
     hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
     /// Each destination's failures in a row, while it has any.
     breakers: Arc<dyn BreakerStore>,
@@ -875,7 +920,7 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
             client,
             config,
             wake: Notify::new(),
-            schemes: Mutex::new(HashMap::new()),
+            schemes: crate::fetch::Schemes::default(),
             hosts: Mutex::new(HashMap::new()),
             breakers: Arc::new(MemoryBreakers::default()),
             on_failure: None,
@@ -1044,30 +1089,21 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
             (Some(low), true) => low.as_str(),
             _ => self.queue_for(inboxes.len()),
         };
-        match &batch.ordering_key {
-            Some(key) => {
-                let jobs = inboxes
-                    .into_iter()
-                    .map(|inbox| {
-                        // Each inbox is a sequence of its own.
-                        let ordering = format!("{key} {inbox}");
-                        let payload =
-                            Delivery::new(&activity, inbox, Vec::new(), sender, batch).payload();
-                        (ordering, payload)
-                    })
-                    .collect();
-                self.queue.enqueue_ordered(queue, jobs).await?;
-            }
-            None => {
-                let payloads = inboxes
-                    .into_iter()
-                    .map(|inbox| {
-                        Delivery::new(&activity, inbox, Vec::new(), sender, batch).payload()
-                    })
-                    .collect();
-                self.queue.enqueue(queue, payloads).await?;
-            }
-        }
+        let jobs = inboxes
+            .into_iter()
+            .map(|inbox| {
+                // Each inbox is a sequence of its own.
+                let ordering = batch
+                    .ordering_key
+                    .as_ref()
+                    .map(|key| format!("{key} {inbox}"));
+                let payload = Delivery::new(inbox, Vec::new(), sender, batch).payload();
+                (ordering, payload)
+            })
+            .collect();
+        self.queue
+            .enqueue_shared(queue, json!({ "activity": activity }), jobs)
+            .await?;
         self.wake.notify_one();
         Ok(())
     }
@@ -1088,7 +1124,7 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
     ) -> Result<(), QueueError> {
         let activity = delivery_activity(activity)?;
         let mut seen = BTreeSet::new();
-        let mut payloads = Vec::new();
+        let mut jobs = Vec::new();
         for PortableInbox { inbox, gateways } in inboxes {
             if !seen.insert(inbox.canonical()) {
                 continue;
@@ -1111,14 +1147,15 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
             if via.is_empty() {
                 continue;
             }
-            payloads
-                .push(Delivery::new(&activity, encoded, via, sender, &Batch::default()).payload());
+            let delivery = Delivery::new(encoded, via, sender, &Batch::default());
+            jobs.push((None, delivery.payload()));
         }
-        if payloads.is_empty() {
+        if jobs.is_empty() {
             return Ok(());
         }
+        let queue = self.queue_for(jobs.len());
         self.queue
-            .enqueue(self.queue_for(payloads.len()), payloads)
+            .enqueue_shared(queue, json!({ "activity": activity }), jobs)
             .await?;
         self.wake.notify_one();
         Ok(())
@@ -1540,13 +1577,7 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
         if remaining.is_zero() {
             return Err(out_of_budget());
         }
-        let first = self
-            .schemes
-            .lock()
-            .expect("scheme lock")
-            .get(&host)
-            .copied()
-            .unwrap_or(self.config.first_scheme);
+        let first = self.schemes.get(&host).unwrap_or(self.config.first_scheme);
         let result = post::deliver_prepared(
             &self.client,
             target,
@@ -1567,17 +1598,19 @@ impl<Q: Queue, K: SenderKeys> Deliverer<Q, K> {
             self.breakers.record(breaker, key, failed, probe).await;
         }
         let accepted = result?;
-        self.schemes
-            .lock()
-            .expect("scheme lock")
-            .insert(host, accepted);
+        self.schemes.set(&host, accepted);
         Ok(())
     }
 
     fn host_semaphore(&self, host: &str) -> Arc<Semaphore> {
-        self.hosts
-            .lock()
-            .expect("host lock")
+        let mut hosts = self.hosts.lock().expect("host lock");
+        // Kept only while something is being sent to it, or waits to be: the
+        // map is swept of the rest as it fills, not left to hold every host
+        // ever delivered to.
+        if hosts.len() >= HOSTS_SWEPT_AT && !hosts.contains_key(host) {
+            hosts.retain(|_, permits| Arc::strong_count(permits) > 1);
+        }
+        hosts
             .entry(host.to_owned())
             .or_insert_with(|| Arc::new(Semaphore::new(self.config.per_host)))
             .clone()
@@ -1650,15 +1683,19 @@ fn unix(time: std::time::SystemTime) -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// `duration`, up to a quarter shorter at random.
-fn jitter(duration: Duration) -> Duration {
+/// A whole number under `limit`, at random enough to spread work over time.
+fn random_below(limit: u64) -> u64 {
     use std::hash::{BuildHasher as _, RandomState};
 
     // A fresh RandomState is seeded from the operating system's randomness,
     // which is all a wake-up time needs; no random-number crate for this.
-    let random = RandomState::new().hash_one(std::time::SystemTime::now());
+    RandomState::new().hash_one(std::time::SystemTime::now()) % limit
+}
+
+/// `duration`, up to a quarter shorter at random.
+fn jitter(duration: Duration) -> Duration {
     let quarter = duration / 4;
-    let cut = quarter.mul_f64((random % 1_000_000) as f64 / 1_000_000.0);
+    let cut = quarter.mul_f64(random_below(1_000_000) as f64 / 1_000_000.0);
     duration.saturating_sub(cut)
 }
 

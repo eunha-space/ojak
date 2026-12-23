@@ -198,12 +198,13 @@ pub(super) async fn deliver_prepared(
     extra: &[(String, String)],
     deadline: Duration,
 ) -> Result<Scheme, DeliveryError> {
+    let first = key.private_key.scheme(first);
     let both = async {
         match attempt(client, inbox, body, key, first, extra).await {
             Ok(()) => Ok(first),
             Err(DeliveryError::Status {
                 status: 400 | 401, ..
-            }) => {
+            }) if key.private_key.scheme(first.other()) != first => {
                 let second = first.other();
                 attempt(client, inbox, body, key, second, extra).await?;
                 Ok(second)
@@ -257,7 +258,7 @@ async fn attempt(
                 inbox.as_str(),
                 Some(body),
                 &key.key_id,
-                &rfc9421::SigningKey::Rsa(&key.private_key),
+                &rfc9421::SigningKey::Key(&key.private_key),
                 chrono::Utc::now().timestamp(),
             )
             .map_err(|error| DeliveryError::Signing(error.to_string()))?;
@@ -271,7 +272,7 @@ async fn attempt(
     }
 
     let response = client
-        .post(inbox, headers, body.to_vec())
+        .post_for_status(inbox, headers, body.to_vec())
         .await
         .map_err(DeliveryError::Request)?;
     if (200..300).contains(&response.status) {

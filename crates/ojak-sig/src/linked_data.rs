@@ -92,7 +92,7 @@ pub fn sign(
     // What is hashed is the options without their `type`, as `sign!` hashes
     // `options.without('type', 'id', 'signatureValue')`.
     let message = message(registry, &options, members)?;
-    let signature_value = private_key.sign(message.as_bytes());
+    let signature_value = private_key.sign_rsa(message.as_bytes())?;
     options.insert("type".into(), Value::from(RSA_SIGNATURE_2017));
     options.insert("signatureValue".into(), Value::from(signature_value));
 
@@ -424,7 +424,9 @@ mod tests {
             options.remove("type");
             options.remove("signatureValue");
             options.insert("expires".into(), Value::from(expires));
-            let value = key.sign(message(&registry, &options, members).unwrap().as_bytes());
+            let value = key
+                .sign_rsa(message(&registry, &options, members).unwrap().as_bytes())
+                .unwrap();
             options.insert("type".into(), Value::from(RSA_SIGNATURE_2017));
             options.insert("signatureValue".into(), Value::from(value));
             members.insert("signature".into(), Value::Object(options));

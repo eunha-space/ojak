@@ -65,6 +65,10 @@ Both are traits with backends you pick rather than write:
 Every backend passes one set of conformance checks,
 `ojak::testing::check_queue` and `check_kv`, so they agree on the parts that
 lose work when they are wrong.  A backend of your own can run them too.
+One of them is that a claim that has lapsed changes nothing: a worker that
+took longer than its lease no longer has the job, and what it reports of it
+does not complete or release the job of the worker that claimed it since.
+`Job::id` names the claim, not only the job, so that a backend can tell.
 
 The queue is claimed from, not listened to.  A worker *claims* jobs from a
 named queue for a lease, reports each one done, to be retried after a delay,
@@ -279,7 +283,8 @@ Testing
 
 Ojak's decisions are plain functions, tested by passing values in and
 checking what comes out, and you can test your application the same way.
-`MemoryQueue` records what was queued, so a test can run a listener and read
+`MemoryQueue` records what was queued, keeping the last thousand or so of the
+jobs it is done with, so a test can run a listener and read
 what it would have sent.
 
 To test federating with another server, turn on the `testing` feature in

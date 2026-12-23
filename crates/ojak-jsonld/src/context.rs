@@ -163,6 +163,21 @@ impl ActiveContext {
         self.base.as_deref()
     }
 
+    /// About how many bytes it holds.
+    fn size(&self) -> usize {
+        self.terms
+            .iter()
+            .map(|(name, term)| {
+                core::mem::size_of::<(String, TermDefinition)>()
+                    + name.len()
+                    + term.iri.as_ref().map_or(0, String::len)
+                    + term.scoped.as_deref().map_or(0, json_size)
+            })
+            .sum::<usize>()
+            + self.base.as_ref().map_or(0, String::len)
+            + self.vocab.as_ref().map_or(0, String::len)
+    }
+
     /// Every term, for building the inverse map compaction needs.
     pub(crate) fn terms(&self) -> impl Iterator<Item = (&String, &TermDefinition)> {
         self.terms.iter()
@@ -244,6 +259,30 @@ pub struct ProcessedContext {
     pub(crate) unresolved: Vec<String>,
     /// The `@context` value itself, where the caller needs it back.
     pub(crate) source: Option<Value>,
+}
+
+impl ProcessedContext {
+    /// About how many bytes it holds, for a cache to bound itself by: a
+    /// context's size is up to whoever wrote it. What it shares with other
+    /// contexts is counted in each.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.active.size() + self.source.as_ref().map_or(0, json_size)
+    }
+}
+
+/// About how many bytes a JSON value takes in memory.
+fn json_size(value: &Value) -> usize {
+    core::mem::size_of::<Value>()
+        + match value {
+            Value::String(text) => text.len(),
+            Value::Array(items) => items.iter().map(json_size).sum(),
+            Value::Object(members) => members
+                .iter()
+                .map(|(key, value)| core::mem::size_of::<String>() + key.len() + json_size(value))
+                .sum(),
+            _ => 0,
+        }
 }
 
 /// Where processed contexts are kept between documents.

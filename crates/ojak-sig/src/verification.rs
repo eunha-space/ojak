@@ -384,12 +384,29 @@ fn split_port(value: &str) -> Option<&str> {
     (!port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())).then_some(name)
 }
 
-/// Check `signature` on `request` against `key`.
+/// Check `signature` on `request`, made over `https`, against `key`.
 ///
 /// # Errors
 ///
 /// When it does not verify, or `key` is not a kind the scheme can use.
 pub fn verify(signature: &Signature, request: &Request<'_>, key: Key<'_>) -> Result<(), Rejection> {
+    verify_at(signature, request, key, "https")
+}
+
+/// [`verify`], for a server whose URLs begin with `scheme`: `http` for one
+/// reached only within a private network or in tests. An RFC 9421 signature
+/// covers the whole URL, scheme and all, and the scheme is the one part of it
+/// a request does not carry.
+///
+/// # Errors
+///
+/// As [`verify`].
+pub fn verify_at(
+    signature: &Signature,
+    request: &Request<'_>,
+    key: Key<'_>,
+    scheme: &str,
+) -> Result<(), Rejection> {
     match signature.scheme {
         Scheme::DraftCavage => {
             let Key::RsaPem(pem) = key else {
@@ -410,9 +427,9 @@ pub fn verify(signature: &Signature, request: &Request<'_>, key: Key<'_>) -> Res
             let host = request
                 .header("host")
                 .ok_or(Rejection::MissingHeader("Host"))?;
-            // The sender signed the URL it addressed, and federation always
-            // reaches an inbox over https, however this process is fronted.
-            let target = format!("https://{host}{}", request.path_and_query);
+            // The sender signed the URL it addressed, which is the public one,
+            // however this process is fronted.
+            let target = format!("{scheme}://{host}{}", request.path_and_query);
             let key = match key {
                 Key::RsaPem(pem) => rfc9421::VerifyingKey::RsaPem(pem),
                 Key::Ed25519(bytes) => rfc9421::VerifyingKey::Ed25519(bytes),
