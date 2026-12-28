@@ -7,9 +7,9 @@ Applications that federate through Ojak.
 Eunha
 -----
 
-[Eunha] is a Rust re-implementation of Mastodon, with drop-in compatibility
-with Mastodon's database.  It serves many instances, each a tenant with a
-domain and aliases of its own, from one process.
+[Eunha] is a Mastodon-compatible fediverse server written in Rust, with features
+of its own, that runs on Mastodon's database.  It serves many instances, each a
+tenant with a domain and aliases of its own, from one process.
 
 [Eunha]: https://github.com/eunha-space/eunha
 
